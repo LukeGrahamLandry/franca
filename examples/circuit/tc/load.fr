@@ -16,12 +16,13 @@ Circuit :: @struct {
     name: Str;
     arity: Ty(i64, i64) = (-1, -1);
     has_bidirectional_pins := false;
-    has_arch_pins := false;
     v2 := false;
     is_arch := false;
     is_level_map := false;
     is_synthetic_level_map := false;
     has_probes := false;
+    did_pin_layout := false;
+    error := false;
     default_tick_rate := 1;
     
     compiled: ?ComponentId = .None;
@@ -274,37 +275,57 @@ load_all_circuits :: fn(original_root: Str, a: Alloc, warn: *List(u8)) Ty([]Circ
 
 HACK_NONE_PIN_POSITION :: 999999;
 
-// TODO
-// move more of the validation stuff out of the parse from FatExpr into a post pass so can share with this. 
-// - detect use-before-def (bad input or just confused) gracefully and error instead of crashing on franca compile error later. 
-
+// TODO: a source of confusion is that i try to keep going when one has an error 
+//       so you can still look at as much as possible in the ui / see warnings in unrelated components. 
+//       i made that decision before i had to update_exposed_pins_for_editor tho so maybe it doesn't make sense anymore. 
+//       if i keep it this way, should deal with spurious warnings when already reported one, ex. rn i complain about dependencies in multiple places
 // diagram -> gate graph
 compile_circuit :: fn(circuits: []Circuit, root_index: i64, components: *List(Component), arena: Alloc, warn: *List(u8)) void = {
-    c := circuits[root_index]&;
-    if c.compiled.is_some() {
-        @fmtln(warn, "why am i compiling % twice?", c.name);
-        return();
-    };
-    
-    unimplemented := false;
-    
-    for c.dependencies { custom_id |
+    work := @ref i64.list(temp());
+    work.push(root_index);
+    while => circuits[root_index].compiled.is_none() {
         continue :: local_return;
-        // TODO: detect cycles (malformed data file)
-        ::AutoEq(CustomId); ::RefEq(CustomId);
-        child_index := circuits.index_of(fn(it) => it.id == custom_id) || {
-            @fmtln(warn, "missing dependency custom component % in (%)", custom_id.id, c.name);
-            unimplemented = true;
-            continue();
+        i := work[work.len - 1];
+        c := circuits[i]&;
+        for c.dependencies { id |
+            continue_dep :: local_return;
+            ::AutoEq(CustomId); ::RefEq(CustomId);
+            child_index := circuits.index_of(fn(it) => it.id == id) || {
+                c.error = true;
+                @fmt(warn, "missing dependency (id=%", id.id);
+                for_rev work { i |
+                    @fmt(warn, ")<-(%", circuits[i].name);
+                };
+                @fmt(warn, ")\n");
+                continue_dep();
+            };
+            child := circuits[child_index]&;
+            if child.compiled.is_none() && !child.error {
+                if work.index_of(child_index) { start |
+                    child.error = true;
+                    @fmt(warn, "recursive dependency (%", child.name);
+                    range_rev(start, work.len) { i |
+                        @fmt(warn, ")<-(%", circuits[work[i]].name);
+                    };
+                    @fmt(warn, ")\n");
+                    continue_dep();
+                };
+                work.push(child_index);
+                continue();
+            };
         };
-        if circuits[child_index].compiled.is_none() {
-            compile_circuit(circuits, child_index, components, arena, warn);
+        if circuits.rest(i+1).find(fn(it) => it.id == c.id) { it |
+            @fmtln(warn, "duplicate id [%]: (%), (%)", c.id.id, c.name, it.name);
         };
+        compile_circuit_rec(circuits, i, components, arena, warn, i == root_index);
+        _ := work.pop().unwrap();
     };
-    @if(c.compiled.is_some()) return();
-    c.inlined = empty();  // might be recompiling after editing
-    
-    a := arena;
+}
+
+compile_circuit_rec :: fn(circuits: []Circuit, root_index: i64, components: *List(Component), a: Alloc, warn: *List(u8), top_level: bool) void = {
+    c := circuits[root_index]&;
+    @debug_assert(c.compiled.is_none());
+    unimplemented := false;
     gates, wire_count := find_pins(c, a, circuits, warn, unimplemented&);
     custom_pins := Ty(i64, i64).list(a);
     pin_names := Str.list(a);
@@ -339,7 +360,7 @@ compile_circuit :: fn(circuits: []Circuit, root_index: i64, components: *List(Co
             c.has_bidirectional_pins = true;
         };
         
-        @if(shape.body == .Unimplemented) if shape.name.starts_with("Probe") || shape.name == "Delay_line_word_asm" {
+        @if(shape.body == .Unimplemented) if shape.name.starts_with("Probe") || shape.tc2 == .Delay_line_word_asm {
             // TODO
             kill&.set(i);
             continue();
@@ -399,9 +420,6 @@ compile_circuit :: fn(circuits: []Circuit, root_index: i64, components: *List(Co
             };
         }
         
-        @if(shape.name == "Program") assemble_v1(c, it.get_param(.Ram), i, a, warn);
-        @if(shape.name == "Static_value") { c.has_bidirectional_pins = true; };
-                
         @match(shape.body) { 
             fn Unimplemented() => {
                 kill&.set(i);
@@ -410,7 +428,7 @@ compile_circuit :: fn(circuits: []Circuit, root_index: i64, components: *List(Co
             }
             fn IO() => {
                 kill&.set(i);
-                @if(shape.name == "LevelScreen") continue();
+                @if(shape.tc1 == .LevelScreen) continue();
                 // inputs of the gate become outputs of the circuit and visa versa
                 out&.push_all(it.inputs);
                 in&.push_all(it.outputs);
@@ -421,9 +439,6 @@ compile_circuit :: fn(circuits: []Circuit, root_index: i64, components: *List(Co
                 
                 is_switchable_output := it.inputs.len == 2 && it.outputs.len == 0;
                 if is_switchable_output {
-                    if shape.name.ends_with("Arch") {
-                        c.has_arch_pins = true;
-                    };
                     // :OutputNz ughhhhh this seems convoluted but i don't have a better idea rn. 
                     // it has two input pins on the inside but only exposes one output pin. 
                     // my representation doesn't have an extra bit for being disabled so it compiles to two outputs
@@ -438,27 +453,30 @@ compile_circuit :: fn(circuits: []Circuit, root_index: i64, components: *List(Co
                 insert(custom_pins&, dest, (x, y));
                 name := original_gate.label;
                 if name == "" {
-                    if shape.name == "Level_input_switched" || shape.name == "LevelInputArch" {
+                    if shape.tc2 == .Level_input_switched || shape.tc1 == .LevelInputArch {
                         name = "in";
                     };
-                    if shape.name == "Level_output_switched" || shape.name == "LevelOutputArch" {
+                    if shape.tc2 == .Level_output_switched || shape.tc1 == .LevelOutputArch {
                         name = "out";
                     };
                 };
+                if shape.is_arch_io && !top_level {
+                    @fmtln(warn, "arch io components only work at top level (% in %)", shape.name, c.name);
+                };
                 
                 pin_names&.insert(dest, name);
-                width: u8 = @if(shape.name == "Cc_input" || shape.name == "Level_input_switched",
+                width: u8 = @if(shape.tc2 == .Cc_input || shape.tc2 == .Level_input_switched,
                     original_gate.settings[0].trunc(),
-                    @if(shape.name == "Cc_output", 64,   // :InferCc_output
+                    @if(shape.tc2 == .Cc_output, 64,   // :InferCc_output
                         @if(shape.bit_width.len == 0, 0, shape.bit_width[0])));
                 insert(bit_width&, dest, width);
                 
-                if shape.name == "Cc_input" && original_gate.settings[0] == MIN_i64 {
+                if shape.tc2 == .Cc_input && original_gate.settings[0] == MIN_i64 {
                     // auto sized input can be different at each callsite. 
                     c.has_bidirectional_pins = true;
                 };
                 
-                if shape.name == "Cc_output" {
+                if shape.tc2 == .Cc_output {
                     cc_output.push(it.inputs[0]);
                 };
                 
@@ -472,22 +490,38 @@ compile_circuit :: fn(circuits: []Circuit, root_index: i64, components: *List(Co
                 // TODO: be consistant about treating these the same as cc ones. rn dest is wrong 
                 //       but also this wouldnt work at all if you tried to put them in a cc anyway. 
                 //       cause would need to chain them from the top which is convoluted. 
-                if shape.name == "LevelInputArch" || shape.name == "Level_input_switched" {
+                if shape.tc1 == .LevelInputArch || shape.tc2 == .Level_input_switched {
                     d := output_pin_count;
                     insert(custom_pins&, d, (HACK_NONE_PIN_POSITION, HACK_NONE_PIN_POSITION));
                     insert(bit_width&, d, 1);
                     pin_names&.insert(d, @afmt(a, "%#on", name));
                     output_pin_count += 1;
-                    c.has_arch_pins = true;
                 };
                 
                 output_pin_count += int(!is_input); 
             }
-            fn Native() => ();
+            fn Native() => {
+                if shape.tc1 == .Program {
+                    assemble_v1(c, it.get_param(.Ram), i, a, warn);
+                };
+                if shape.tc2 == .Static_value { 
+                    c.has_bidirectional_pins = true; 
+                    if top_level {
+                        @fmtln(warn, "Static_value components don't work at top level (in %)", c.name);
+                        kill&.set(i);  // don't assert in infer_auto_width
+                    };
+                };
+            }
             fn Custom() => {
                 child := find_custom_impl(original_gate, circuits) || {
-                    // should be unreachable because of the `dependencies` in the data file. 
-                    @fmtln(warn, "missing custom component %", original_gate.custom_id.id);
+                    if !c.dependencies.contains(original_gate.custom_id) {
+                        @fmtln(warn, "custom component id=% not listed in dependencies of %", original_gate.custom_id.id, c.name);
+                    };
+                    unimplemented = true;
+                    kill&.set(i);
+                    continue();
+                };
+                if child.error {
                     unimplemented = true;
                     kill&.set(i);
                     continue();
@@ -497,11 +531,6 @@ compile_circuit :: fn(circuits: []Circuit, root_index: i64, components: *List(Co
                 
                 for child.switches { switchable_pin |
                     apply_switchable_pin(it.outputs[switchable_pin.value_output_index]&, it.outputs[switchable_pin.condition_output_index]&, child.bit_width[switchable_pin.value_output_index]);
-                };
-                
-                if child.has_arch_pins {
-                    @fmtln(warn, "TODO: allow LevelInputArch/LevelOutputArch inside custom component?");
-                    unimplemented = true;
                 };
                 
                 it := ();
@@ -568,13 +597,9 @@ compile_circuit :: fn(circuits: []Circuit, root_index: i64, components: *List(Co
         };
     };
     
-    // TODO: a bunch of the rendering stuff relies on the top most thing being 
-    //      has_bidirectional_pins=false. but if you place a disconnected cc_output 
-    //      or an auto width cc_input in your arch it infers has_bidirectional_pins=true. 
-    //      i guess report error if theres something that requires being inlined?
-
     // the visualisation relies on the top level thing not being inline only
-    if c.is_arch {
+    // so even if you place a disconnected cc_output or an auto width cc_input in your arch, don't infer has_bidirectional_pins=true. 
+    if top_level {
         c.has_bidirectional_pins = false;
     };
     
@@ -585,6 +610,7 @@ compile_circuit :: fn(circuits: []Circuit, root_index: i64, components: *List(Co
     
     bit_width := bit_width.items();
     
+    c.did_pin_layout = true;
     c.pins = custom_pins.items();
     c.pin_names = pin_names.items();
     c.switches = switches.items();
@@ -643,6 +669,7 @@ compile_circuit :: fn(circuits: []Circuit, root_index: i64, components: *List(Co
     usage := components[components.len - 1].usage;
     usage.bit_width = bit_width;
     usage.wire_bit_width = wire_bit_width;
+    usage.top_level = top_level;
     
     find_links_for_lastest_component(c, components.items(), linkables, warn);
     
@@ -1240,14 +1267,13 @@ find_pins :: fn(c: *Circuit, a: Alloc, circuits: []Circuit, warn: *List(u8), uni
         };
         
         allow_no_pins := !no_pins                // :notforcorrectness
-            || shape.name == "LevelScreen"       // just visual in the campaign
+            || shape.tc1 == .LevelScreen         // just visual in the campaign
             || shape.name.starts_with("Probe")   // not yet implemented
             || shape.name.starts_with("Buffer")  // does nothing?
-            || shape.name == "Custom"            // might just be for a visual block
-            || shape.name == "Custom_v2"         // "
+            || shape.body == .Custom             // might just be for a visual block
             || shape.name == "_0"                // placeholder for editor deleted gate
-            || shape.name == "Ram_v2"            // pins are on the ports
-            || shape.name == "Delay_line_word_asm"
+            || shape.tc2 == .Ram_v2              // pins are on the ports
+            || shape.tc2 == .Delay_line_word_asm
         ;
         if no_pins && !allow_no_pins {
             @fmtln(warn, "TODO: % has no pins", shape.name);
@@ -1453,19 +1479,16 @@ fn assemble_v1(circuit: *Circuit, s: *Builtin.Settings.Ram, gate_i: i64, a: Allo
 CONST_INDEX :: get_component_by_name("Constant", builtin_components);
 
 // TODO: save the index in param now that i call for_pins in the editor
+// :SLOW
 fn find_custom_impl(g_gate: *Circuit.Gate, circuits: []Circuit) ?*Circuit = {
     ::AutoEq(CustomId); ::RefEq(CustomId);
-    if circuits.find(fn(it) => it.id == g_gate.custom_id) { child |
-        if child.compiled { child_id |
-            return(Some = child);  // will also have computed pin locations
-        }
-    };
-    .None
+    circuits.find(fn(it) => it.id == g_gate.custom_id && it.did_pin_layout)
 }
 
 fn get_arity(shape: *Builtin.Template, gate: *Circuit.Gate, circuits: []Circuit, warn: *List(u8)) Ty(i64, i64) = {
     @if(shape.body != .Custom) return(shape.out_arity, shape.in_arity);
     child := find_custom_impl(gate, circuits) || {
+        // TODO: this is useless spam when already reported an error
         @fmtln(warn, "TODO: custom component missing from dependencies?? %", gate.custom_id.id);
         return(0, 0);
     };
@@ -2307,7 +2330,7 @@ load_circuit :: fn(in: Str, arena: Alloc, name: Str) Result(Circuit, Str) = {
             user_label = custom_string;
             custom_string = "";
         };
-        custom_id: CustomId = (id = -1);
+        custom_id: CustomId = (id = 0);
         custom_pos := zeroed(Vec2);
         if !v2 {
         s1 := eat(i64);

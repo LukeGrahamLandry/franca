@@ -17,6 +17,9 @@ Template :: @struct {
     pin_radius: f32 = 0;  // used for speeding up placing wires in the editor
     pin_names: []Str = empty();
     fields: []EditField = empty();
+    is_arch_io := false;
+    tc1: GateName(.Tc1) = ._0;
+    tc2: GateName(.Tc2) = .None;
     
     SwitchablePin :: @struct {
         value_output_index: i64;
@@ -53,10 +56,9 @@ collect_templates :: fn($impl: Type, $g: Tc.GateGroup, $pin_layouts: ~A, $body: 
         it.name = str(name);
         it.inputs_for_pure_eval = ast_alloc().alloc_init(i64, it.in_arity, fn(i) => i);
         
-        @if(@run (g == .Tc1)) if k == .Custom {
-            it.body = .Custom;
-        };
-        @if(@run (g == .Tc2)) if k == .Custom_v2 {
+        it.tc1 = @if(@run (g == .Tc1), k, ._0);
+        it.tc2 = @if(@run (g == .Tc2), k, .None);
+        if it.tc1 == .Custom || it.tc2 == .Custom_v2 {
             it.body = .Custom;
         };
         
@@ -84,12 +86,14 @@ collect_templates :: fn($impl: Type, $g: Tc.GateGroup, $pin_layouts: ~A, $body: 
         if !reused {
             it = ast_alloc().boxed(Template, it[]);
         };
+        
         out&.push(it);
     };
     out.items()
 };
 
 templates :: collect_templates(impl, .Tc1, pin_layouts) { it, k |
+    it.is_arch_io = @is(k, .LevelInputArch, .LevelOutputArch);
         if it.name.starts_with("Counter") || k == .Keyboard || it.name.starts_with("Register") || it.name.starts_with("DelayLine") || k == .BitMemory {
             it.inputs_for_pure_eval = empty();
         };
@@ -131,6 +135,7 @@ templates :: collect_templates(impl, .Tc1, pin_layouts) { it, k |
 
 templates2 :: collect_templates(impl2, .Tc2, pin_layouts2) { it, k |
     it.bit_width = get_width_data2(it);
+    it.is_arch_io = @is(k, .Level_output_switched, .Level_input_switched);
     it.has_param = it.has_param || @is(k, .Static_indexer, .Segment_display, .Load_port, .Store_port, .Ram_v2, .Keyboard_v2, .Static_indexer_config);
     // Level_gate technically doesn't depend on input but don't want to allow cycles anyway
     if @is(k, .Register_word, .Register_bit, .Delay_line_word, .Delay_line_bit, .Counter, .Static_eval, .Delay_line_word_config) {
@@ -1015,13 +1020,13 @@ Load_port :: device(1, 2,
         @if(param.get(.connected) == 0) return();
         instance := world.storage(instance, i64)[];  // the linked ram
         data := world.storage_bytes(instance, param.get(.ram_size_bytes));
-        address := address.umod(data.len);  // TODO: i think its always a power of 2
-        
-        //if ((address + param.get(.width)/8).ugt(data.len)) {
-        //    o[0] = 0;
-        //    return();
-        //};
+        address := address.umod(data.len);
         data := data.rest(address);
+        // TODO: mask off extra bytes if unaligned at the end? or wrap in a convoluted slow way? or error?
+        @if(param.get(.width) != 8) if param.get(.width).udiv(8).ugt(data.len) {
+            o[0] = 0;
+            return();
+        };
         value := @switch(param.get(.width)) {
             @case(8) => data[0].int();
             @case(16) => u16.reinterpret_bytes(data)[0].int();
@@ -1048,9 +1053,9 @@ Store_port :: device(0, 3,
         };
         instance := world.storage(instance, i64)[];  // the linked ram
         data := world.storage_bytes(instance, param.get(.ram_size_bytes));
-        address := address.umod(data.len);  // TODO: i think its always a power of 2
+        address := address.umod(data.len);
         data := data.rest(address);
-        @if(param.get(.width).udiv(8).ugt(data.len)) return();  // TODO: am i supposed to wrap the bytes seperately for unaligned store?
+        @if(param.get(.width) != 8) @if(param.get(.width).udiv(8).ugt(data.len)) return();  // unaligned store like this crashes tc 2.1.334
         @switch(param.get(.width)) {
             @case(8) => { data[0] = value.trunc(); };
             @case(16) => { u16.reinterpret_bytes(data)[0] = value.trunc(); };

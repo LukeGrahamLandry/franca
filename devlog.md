@@ -1,3 +1,21 @@
+## (Nov 28)
+
+- blah, dependencies also needs to be updated for moving in the undo tree which means that might need pin layout so need to pass all the circuits around everywhere
+
+## (Nov 26)
+
+- open_gate don't check (group(it.kind) == .Loaded) before using custom_id so can still click through diagrams when theres a dependency error
+- loop instead of recurse in compile_circuit so easy to error on cycle instead of crash. 
+
+## (Nov 25)
+
+- duplicate circuit. kinda cute to use the serialization instead of writing code to copy the arrays. 
+- compile the entry point circuit differently (never force inline) instead of sketchily using is_arch. 
+  now can safely let you set is_arch=false for making CCs. 
+  also const fold instance/doing_pre_read at the top level (which will be extra helpful when i eventually give up and always inline anything with CC_output at all). 
+- another round of less shape.name
+- being able to place CCs that aren't already used is more annoying than just not having a ComponetId yet,
+  i also don't collect pin positions until compile. 
 
 ## (Nov 24)
 

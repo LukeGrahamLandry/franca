@@ -1,4 +1,50 @@
 
+// TODO: also need to redo this when change io pins of a CC
+// this needs to stay in sync with Tc'compile_circuit
+fn update_exposed_pins_for_editor(c: *Tc.Circuit, a: Alloc) void = {
+    custom_pins := Ty(i64, i64).list(a);
+    pin_names := Str.list(a);
+    output_pin_count := 0;
+    each c.gates { original_gate |
+        continue :: local_return;
+        shape := get_builtin_shape(original_gate.kind);
+        @if(shape.body != .IO) continue();
+        @if(shape.tc1 == .LevelScreen) continue();
+        
+        is_input := shape.out_arity != 0;
+        dest := @if(is_input, custom_pins.len, output_pin_count);
+        x, y := fix_pin_position(original_gate.pos);
+        insert(custom_pins&, dest, (x, y));
+        name := original_gate.label;
+        pin_names&.insert(dest, name);
+        output_pin_count += int(!is_input); 
+    };
+    c.did_pin_layout = true;
+    c.pins = custom_pins.items();
+    c.pin_names = pin_names.items();
+    c.arity = (output_pin_count, custom_pins.len - output_pin_count);
+}
+
+fn update_dependencies(c: *Tc.Circuit, id: Tc.CustomId, new_gate: ?*Tc.Circuit.Gate, a: Alloc, circuits: []Tc.Circuit) void = {
+    ::AutoEq(Tc.CustomId); ::RefEq(Tc.CustomId);
+    @match(new_gate) {
+        fn Some(gate) => {
+            child := circuits.find(fn(it) => it.id == id).unwrap();
+            if !c.dependencies.contains(id) {
+                c.dependencies&.push(id, a);
+                if !child.did_pin_layout {
+                    update_exposed_pins_for_editor(child, a);
+                };
+            };
+            gate.mystery_spice_for_custom_pins = child.cached_pin_radius.p;
+        };
+        // :SLOW circuit.dependencies could be map of id->count
+        fn None() => if !c.gates.contains(fn(it) => it.custom_id == id) {  
+            c.dependencies&.unordered_retain(fn(it) => it[] != id);
+        };
+    };
+}
+
 fn intercept(it: *Tc.Circuit.Wire, pos: Vec2) ?i64 = {
     range(1, it.path.len) { path_i |
         prev := it.path[path_i - 1]&;
@@ -184,10 +230,12 @@ fn set_field_string(e: *EditState, c: *Circuit, g: *Circuit.Gate, field: *Tc.Bui
     
     if field.is_link_label {
         g.watched = empty();
+        // TODO: && is ram. so it works if screen and ram have the same label
         @if(text != "") if c.gates.find(fn(it) => it.label == text) { target |
             if target.link_id == 0 || target.link_id == -1 {
                 target.link_id = realtime_ns();
             };
+            @if(g.link_id == target.link_id) return();
             w := e.circuit_arena.alloc_zeroed(Circuit.Watched, 1);
             g.watched = w;
             w[0].id = target.link_id;
@@ -219,7 +267,7 @@ fn get_field_string(e: *EditState, c: *Circuit, g: *Circuit.Gate, field: *Tc.Bui
     ""
 }
 
-MenuAction :: @tagged(Show: Str, Toggle: *bool, Settings, EditMode, LevelMap, NewCircuit, ThisCircuit, AllCircuits, None, Fetch, Reset, StepBack);
+MenuAction :: @tagged(Show: Str, Toggle: *bool, Settings, EditMode, LevelMap, NewCircuit, ThisCircuit, AllCircuits, None, Fetch, Reset, StepBack, Copy);
 fn get_menu_options(state: *State) []Ty(Str, MenuAction) = {
     e := state.edit&;
     idle := state.loader.progress != .Loading;
@@ -237,6 +285,7 @@ fn get_menu_options(state: *State) []Ty(Str, MenuAction) = {
         ("Reset", @if(no_sim, .None, .Reset)),
         ("Level Map", @if(idle && !e.enable, .LevelMap, .None)),
         ("New Circuit", @if(idle, .NewCircuit, .None)),
+        ("Clone Circuit", @if(idle, .Copy, .None)),
         ("Warnings", @if(no_sim, .None, (Show = state.warnings.items()))), 
         ("Export One", @if(!idle, .None, .ThisCircuit)),
         ("Export All", @if(!idle, .None, .AllCircuits)),
@@ -328,10 +377,14 @@ fn apply_menu_action(state: *State, i: i64) void = {
             // this won't be helpful if there is keyboard/buttons/time
             // TODO: could save which tick input happened so could replay it 
             fn StepBack() => state.stop_at_tick(state.tick - 1);
+            fn Copy() => {
+                state.set_edit_mode(true);
+                state.copy_circuit();
+            }
             @default => ();
         };
             
-            if @is(action.tag(), .NewCircuit, .EditMode, .LevelMap, .Fetch, .Toggle, .Reset, .StepBack) {
+            if @is(action.tag(), .NewCircuit, .EditMode, .LevelMap, .Fetch, .Toggle, .Reset, .StepBack, .Copy) {
                 return();
             };
             e.show_info_box = (Some = i);
@@ -462,7 +515,6 @@ do_settings_raw :: fn(state: *State, out: *List(u8), read: bool) void = {
                 };
             };
         };
-        
     };
     
     walk_settings_fields :: fn(c: *Circuit, $X: FuncId #duplicated) void = {
@@ -472,8 +524,8 @@ do_settings_raw :: fn(state: *State, out: *List(u8), read: bool) void = {
         X("max_y", c.max.y&);
         X("min_x", c.min.x&);
         X("min_y", c.min.y&);
-        // TODO: but if you set it wrong i crash about the pins so can't let you just fuck around
-        // X("is_arch", c.is_arch&);
+        // TODO: if you make it not arch, it wont show in the list anymore and you'll never be able to find it again
+        X("is_arch", c.is_arch&);
     };
     
     walk_state_settings_fields :: fn(s: *State, $X: FuncId #duplicated) void = {
@@ -523,6 +575,9 @@ fn set_edit_mode(state: *State, new_edit_mode: bool) void = {
 
 fn forget_already_compiled(circuits: []Tc.Circuit) void = {
     each circuits { c | 
+        c.did_pin_layout = false;
+        c.arity = (-1, -1);
+        c.error = false;
         if c.compiled.is_some() {
             each c.gates { it |
                 it.logical_gate_index = -1;
@@ -560,6 +615,20 @@ fn new_circuit(state: *State) void = {
     state.unstash_undo();
     default := state.levels[state.level_index].default_circuit&;
     default[] = (Some = c[c.len-1].id);
+}
+
+fn copy_circuit(state: *State) void = {
+    @if(state.tree.len == 0) return();
+    old_i := state.tree[state.tree.len - 1].diagram_circuit || return();
+    state.stash_undo();
+    out := @ref u8.list(temp());
+    c: /*not a pointer*/ Tc.Circuit = state.circuit[old_i];
+    c.id = (id = realtime_ns());
+    c.name = @tfmt("%_%", c.name, state.circuit.len);
+    Save'write_save(c&.slice(1), empty(), (Some = 0), out, false, true);
+    Save'write_save(state.circuit, state.world.tc_file_loader_device, .None, out, false, true);
+    state.unstash_undo();
+    state.load_path_async(out.items(), true, (Some = 0));
 }
 
 fn trash_top_circuit(state: *State, name: Str) void = {
@@ -701,6 +770,9 @@ fn perform_action_inner(e: *EditState, c: *Circuit, u: Circuit.UndoPayload) Circ
         fn DeleteGate(it) => {
             g := c.gates[it.i]&;
             gate := g[];
+            if gate.custom_id.id != 0 {
+                update_dependencies(c, gate.custom_id, .None, e.circuit_arena, e.circuit[]);
+            };
             g.kind.id = trunc(component_offset(.Tc1) + GateName(.Tc1)._0.raw().zext());
             g.pos = vec2(-10000);
             @if(it.inverse_is_copy_of != -1, 
@@ -709,6 +781,9 @@ fn perform_action_inner(e: *EditState, c: *Circuit, u: Circuit.UndoPayload) Circ
         }
         fn UndeleteGate(it) => {
             c.gates[it.i] = it.gate;
+            if it.gate.custom_id.id != 0 {
+                update_dependencies(c, it.gate.custom_id, (Some = c.gates[it.i]&), e.circuit_arena, e.circuit[]);
+            };
             (DeleteGate = (i = it.i))
         }
         fn UndeleteWire(it) => {

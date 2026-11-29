@@ -56,7 +56,6 @@ TODO: since you're not allowed to change sgl.texturing_enabled for different ver
   - set_initial_data for inlined CCs
   - larger than 8 bit static values
   - save.fr: stop having the other ones change based on which one you compiled
-  - annoying that you can't skip to specific subtest (or tick) that you fail on
   - for bf need to display non-letters better
   - test where you need to auto truncate output of a memory
   - test all the bfs (and that previous circuit doesnt pass the next test)
@@ -66,7 +65,7 @@ TODO: since you're not allowed to change sgl.texturing_enabled for different ver
   - show size of dot matrix / segment display in edit mode for ease of tiling. 
   - using too small a component (especially constant is error prone). should show widths more prominantly. 
     - option to emphasize wires that don't match pin width?
-  - not having copy/paste/(move group) is really annoying
+  - not having copy/paste/move whole group of gates at once is really annoying
   - edit wire comments/colours
   - now that i have enough to compare, try to make the level code less verbose
   - circuit list levels it should pass so you can auto-test everything when you change a cc you use a lot
@@ -92,6 +91,9 @@ TODO: since you're not allowed to change sgl.texturing_enabled for different ver
   - web: scroll wheel feels backwards to me. am i asking for direction in a way that doesn't listen to the os natural scrolling thing? its also too fast
   - visual feedback for a gate that wasn't conencted to a root so wasn't compiled and so wire values shown in ui (when you hover graphical wire) are always 0. 
   - fix compile in web playground (lang=aot works tho)
+  - show gate def lines for io
+  - test that don't crash if try to load a circuit with circular dependency in CCs (seperately from that the editor doesn't let you create one)
+  - test: ram 256 bytes. load port 32 bit with address 255. so the data.rest(address.umod(data.len)) is too small
 ```
 // TODO: bundle the source files the jit needs so binary is self contained
 // TODO: for paste/dragndrop: choose (replace all, replace one, add new, view without saving).

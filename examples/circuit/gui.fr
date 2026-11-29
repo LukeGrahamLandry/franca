@@ -173,7 +173,7 @@ do_eval :: fn(state: *State) void = {
     state.prev_timestamp_ns = this_timestamp;
     delta_time := this_timestamp - prev_timestamp;
     recalibrate := 1;
-    max_ticks_per_eval := @if(state.stop_at_tick >= 0, state.max_ticks_per_eval, MAX_i64);
+    max_ticks_per_eval := @if(state.stop_at_tick < 0, state.max_ticks_per_eval, MAX_i64);
     if state.eval_last_frame {
         state.frame_time_history&.push(delta_time / 1000);
         
@@ -1867,7 +1867,7 @@ fn resize_screen_atlas(state: *State, sg: *Sg.Self) void = {
 
 display_name :: fn(info: *Builtin.Template, it: *Tc.Circuit.Gate, circuit: []Tc.Circuit) Str = {
     name := info.name;
-    @if(it.kind.group() == .Loaded)
+    @if(it.kind.group() == .Loaded || it.kind == get_component_by_name("Custom_v2", builtin_components))
     if circuit.find(fn(check) => check.id == it.custom_id) { it |
         name = @tfmt("Custom (%)", it.name);
     };
@@ -1916,6 +1916,7 @@ EditState :: @struct {
     placing_wire_start: ?Vec2 = .None;
     action: @enum(None, NewGate, Rotate, Delete, Copy) = .None;
     placing_type := zeroed(ComponentId); 
+    placing_custom_id: ?Tc.CustomId = .None;
     
     hovered_gate: ?i64 = .None;  // the one currently being edited by the text boxes. 
     last_click_time := 0;  // for double click to edit gate
@@ -1932,6 +1933,7 @@ EditState :: @struct {
     next_undo_state_id := 1;
     current_undo_state_id := 0;
     arena_gc_threshold_kb := 512*1024;
+    circuit: *[]Tc.Circuit;
     } #use;
     active_buffer_index: ?i64 = .None;
     field_names: []Str = empty();
@@ -2040,15 +2042,11 @@ fn update_edit(self: *Draw, c: *Tc.Circuit, circuits: []Tc.Circuit) void = {
                 };
                 gate.settings[0] = e.default_word_width;
             };
-            if gate.kind.group() == .Loaded {
-                each circuits { check |
-                    if check.compiled { kind |
-                        if kind.id == gate.kind.id {
-                            gate.custom_id = check.id;
-                            gate.mystery_spice_for_custom_pins = check.cached_pin_radius.p;
-                        };
-                    };
-                };
+            if e.placing_custom_id&.take() { id |
+                gate.custom_id = id;
+                c := state.current_diagram().unwrap();
+                update_dependencies(c, id, (Some = gate), e.circuit_arena, state.circuit);
+                // TODO: if it has static values, default them to something?
             };
             e.select_gate((Some = gate_i), c, true, state.circuit);
         }
@@ -2218,18 +2216,26 @@ fn gate_selection(self: *Draw) void = {
     t :: Tc.Builtin.templates;
     state, sdtx := (self.state, self.sdtx);
     new: ?ComponentId = .None;
+    new_cc: ?Tc.CustomId = .None;
     enumerate gate_selection_columns { column_i, column |
         enumerate column { row_i, i |
             do_button(column_i, row_i + 24, t[i[]].name, t[i[]].kind);
         };
     };
-    
-    // TODO: allow placing CCs that weren't already used so don't have a kind assigned yet
+
+    // CCs that weren't used on last run won't have a ComponentId assigned yet. 
+    // TODO: is extra pass to emphasize ones already used too convoluted? without that it's going to be a lot of spam when you have many arches because i don't have folders. .compiled.is_some() would be faster but then wont update after placing a new one until you exit edit mode. 
+    // TODO: pre-sort by name? have a field for group and sort by that too and use folder path for that when loading from tc? 
+    // TODO: don't allow making it recursive
     n := 0;
-    each state.circuit { c |
-        @if(!c.is_arch) if c.compiled { kind |
-            do_button(gate_selection_columns.len(), n, c.name, kind);
-            n += 1;
+    range(0, 2) { i |
+        each state.circuit { c |
+            if !c.is_arch && c.did_pin_layout == (i == 0) {
+                column_i, row_i := (gate_selection_columns.len(), n);
+                pos := vec2(column_i.float().cast() * 24, -row_i.float().cast());
+                self.do_option(pos, c.name, i == 0, c.id, new_cc&);
+                n += 1;
+            };
         };
     };
     n += 1;
@@ -2249,10 +2255,16 @@ fn gate_selection(self: *Draw) void = {
         self.do_option(pos, name, suggested, kind, new&);
     };
     
-    @if(state.edit&.no_selection())
+    if new_cc.is_some() {
+        new = (Some = @run get_component_by_name("Custom_v2", builtin_components));
+    };
+    
+    e := state.edit&;
+    @if(e.no_selection())
     if new { it |
-        state.edit.placing_type = it;
-        state.edit.action = .NewGate;
+        e.placing_type = it;
+        e.placing_custom_id = new_cc;
+        e.action = .NewGate;
     };
 }
 
@@ -2305,7 +2317,7 @@ fn open_gate(state: *State, logical_gate_index: ?i64, diagram_gate_index: ?i64, 
         if diagram_gate_index { i |
             it := c.gates[i]&;
             new_component = (Some = it.kind);
-            if group(it.kind) == .Loaded {
+            if it.custom_id.id != 0 {
                 id := it.custom_id;
                 new_diagram_circuit = state.circuit.index_of(fn(it) => it.id == id);
             };
@@ -2444,7 +2456,7 @@ fn on_init(state: *State, sapp: *Sapp.Self, sg: *Sg.Self) void = {
     state.keyboard_data = .None;
     state.prev_emphasized_wire = .None;
     state.circuit_arena = init(general_allocator(), 1.shift_left(16));
-    state.edit = (circuit_arena = state.circuit_arena&.borrow(), text_box = state.edit.text_box);
+    state.edit = (circuit_arena = state.circuit_arena&.borrow(), text_box = state.edit.text_box, circuit = state.circuit&);
     sapp.desc.enable_clipboard = true;
     sapp.desc.enable_dragndrop = true;
     a := general_allocator();
@@ -2882,7 +2894,7 @@ fn load_path_async(state: *State, path: Str, is_bytes: bool) void =
     load_path_async(state, path, is_bytes, .None);
 fn load_path_async(state: *State, path: Str, is_bytes: bool, requested_root_index: ?i64) void = {
     #use("@/lib/sys/fs.fr");
-    
+    state.ensure_holding_nothing();
     state.end_level();
     state.stash_undo();
     
