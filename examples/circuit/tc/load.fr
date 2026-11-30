@@ -20,7 +20,6 @@ Circuit :: @struct {
     is_arch := false;
     is_level_map := false;
     is_synthetic_level_map := false;
-    has_probes := false;
     did_pin_layout := false;
     error := false;
     default_tick_rate := 1;
@@ -32,6 +31,8 @@ Circuit :: @struct {
     bit_width: []u8 = empty();  // io only
     pin_names: []Str = empty();
     switches: []SwitchablePin = empty();
+    probes: RawList(i64) = empty();  // gates shown in the parent of the CC (bit_probe, static_value)
+    visual: RawList(i64) = empty();  // gates shown in the CC itself (screen, etc.)
     
     inlined: RawList(InlineRecord) = empty();
     
@@ -145,6 +146,7 @@ load_builtins :: fn(components: *List(Component), a: Alloc) void = {
         c.gate_sum = 1;
         c.bit_width = it.bit_width;
         c.is_switch = it.name.starts_with("Switch");
+        c.diagram = -1;
         components.push(c);
     };
 }
@@ -263,7 +265,7 @@ load_all_circuits :: fn(original_root: Str, a: Alloc, warn: *List(u8)) Ty([]Circ
     
     root_index := circuits.index_of(fn(it) => it.name == root_name) || {
         @fmtln(warn, "couldn't find (%). shouldn't happen if path is in tc save directory", root_name);        
-        0
+        circuits.index_of(fn(it) => it.is_arch) || 0
     };
     
     if circuits.len == 0 {
@@ -365,9 +367,6 @@ compile_circuit_rec :: fn(circuits: []Circuit, root_index: i64, components: *Lis
             kill&.set(i);
             continue();
         }
-        if shape.name.starts_with("Probe") { 
-            c.has_probes = true;
-        };
         
         if shape.name.starts_with("Buffer") {
             // HLL-Interpreter's DEC 4 has one of these. it seems to be invisible in the game? and i can't find it in the menus. does nothing? TODO: is this fine?
@@ -428,7 +427,6 @@ compile_circuit_rec :: fn(circuits: []Circuit, root_index: i64, components: *Lis
             }
             fn IO() => {
                 kill&.set(i);
-                @if(shape.tc1 == .LevelScreen) continue();
                 // inputs of the gate become outputs of the circuit and visa versa
                 out&.push_all(it.inputs);
                 in&.push_all(it.outputs);
@@ -450,6 +448,10 @@ compile_circuit_rec :: fn(circuits: []Circuit, root_index: i64, components: *Lis
                 };
                 
                 x, y := fix_pin_position(original_gate.pos);
+                if !top_level && custom_pins.contains(fn(it) => it._0 == x && it._1 == y) {
+                    unimplemented = true;
+                    @fmtln(warn, "multiple io pins in cell (%,%) of (%)", x, y, c.name);
+                };
                 insert(custom_pins&, dest, (x, y));
                 name := original_gate.label;
                 if name == "" {
@@ -504,6 +506,11 @@ compile_circuit_rec :: fn(circuits: []Circuit, root_index: i64, components: *Lis
                 if shape.tc1 == .Program {
                     assemble_v1(c, it.get_param(.Ram), i, a, warn);
                 };
+                @if(@is(shape.tc2, .Static_value, .Probe_wire_bit)) c.probes&.push(i, a);
+                @if(@is(shape.tc1, .ProbeWireBit)) c.probes&.push(i, a);
+                @if(@is(shape.tc2, .Segment_display, .Screen, .Push_button, .Probe_wire_bit, .Level_gate)) c.visual&.push(i, a);
+                @if(@is(shape.tc1, .Console, .SegmentDisplay, .DotMatrixDisplay, .SpriteDisplay, .ProbeWireBit)) c.visual&.push(i, a);
+                
                 if shape.tc2 == .Static_value { 
                     c.has_bidirectional_pins = true; 
                     if top_level {
@@ -548,6 +555,7 @@ compile_circuit_rec :: fn(circuits: []Circuit, root_index: i64, components: *Lis
                     };
                     inline_for_bidirectional_gates(c, child_logical, gates&, wire_count&, extra_gates&, i, a, @slice(in.items(), out.items(), cc_output.items()), original_gate);
                 };
+                @if(child.probes.len > 0) c.visual&.push(i, a);
             } 
         };
         
@@ -645,6 +653,9 @@ compile_circuit_rec :: fn(circuits: []Circuit, root_index: i64, components: *Lis
             c.gates[gate_i].logical_gate_index = i;
         };
     };
+    for c.visual { i |
+        @debug_assert(c.gates[i].logical_gate_index != -1 || c.gates[i].custom_id.id != 0, "unscheduled visual gate");
+    };
     logical_to_circuit := ();
     assign_port_param(c.gates.items(), gates.items(), linkables);
     
@@ -660,7 +671,6 @@ compile_circuit_rec :: fn(circuits: []Circuit, root_index: i64, components: *Lis
         wire_count = wire_count,
         has_bidirectional_pins = c.has_bidirectional_pins,
         error = unimplemented || error,
-        has_probes = c.has_probes,
     );
     c.bit_width = bit_width;
     if calculate_usage(components.items(), a, warn) {
@@ -670,6 +680,7 @@ compile_circuit_rec :: fn(circuits: []Circuit, root_index: i64, components: *Lis
     usage.bit_width = bit_width;
     usage.wire_bit_width = wire_bit_width;
     usage.top_level = top_level;
+    usage.diagram = root_index;
     
     find_links_for_lastest_component(c, components.items(), linkables, warn);
     
@@ -889,6 +900,11 @@ inline_for_bidirectional_gates :: fn(parent: *Circuit, child_logical: *Component
                 id, value := (static_values[i*2], static_values[i*2+1]);
                 if !found && id == link_id {
                     found = true;
+                    // TODO: same problem for computed one
+                    // TODO: impl doesn't sign extend
+                    old := value;
+                    value: i64 = value.intcast().zext();
+                    @if(old != value.intcast().intcast()) @println("TODO: truncated static value % -> %", old, value);
                     new.get_param(.StaticValue)[] = construct(value = value, valid = 1);  // :NonZeroParam
                 };
             };

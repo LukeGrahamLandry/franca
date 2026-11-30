@@ -1,6 +1,14 @@
+
+## (Nov 30)
+
+- hackily using a text field as a button to open a cc in the editor. 
+  at some point im going to need to give up and make a sane ui library for this. 
+
 ## (Nov 28)
 
 - blah, dependencies also needs to be updated for moving in the undo tree which means that might need pin layout so need to pass all the circuits around everywhere
+- track interesting indices so don't have to iterate all the gates to render
+- get_fields of cc make ones for static_value inside
 
 ## (Nov 26)
 

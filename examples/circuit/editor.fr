@@ -5,11 +5,12 @@ fn update_exposed_pins_for_editor(c: *Tc.Circuit, a: Alloc) void = {
     custom_pins := Ty(i64, i64).list(a);
     pin_names := Str.list(a);
     output_pin_count := 0;
-    each c.gates { original_gate |
+    c.probes&.clear();
+    enumerate c.gates { i, original_gate |
         continue :: local_return;
         shape := get_builtin_shape(original_gate.kind);
+        @if(shape.tc2 == .Static_value) c.probes&.push(i, a);
         @if(shape.body != .IO) continue();
-        @if(shape.tc1 == .LevelScreen) continue();
         
         is_input := shape.out_arity != 0;
         dest := @if(is_input, custom_pins.len, output_pin_count);
@@ -73,8 +74,9 @@ make_direction :: fn(a: Vec2, b: Vec2) Ty(Vec2, i64) = {
     (clamp(dir, vec2(-1), vec2(1)), max(abs(dir.x), abs(dir.y)).cast().int())
 }
 
-max_gate_text_fields :: 4;
+max_gate_text_fields :: 10;
 reserved_buffers :: 1;
+index_of_button_field_hack :: 0;
 
 fn text_box_consumes_event(e: *EditState, event: *Sapp.Event) bool = {
     @if(!e.enable && e.show_info_box.is_none()) return(false);
@@ -171,14 +173,16 @@ fn hover_gate(e: *EditState, i: ?i64, c: *Circuit) void = {
     };
     
     I := reserved_buffers;
+    a := e.circuit_arena;
     @if(e.has_text_field) if e.hovered_gate { old_i |
         g := c.gates[old_i]&;
         
         out := @ref u8.list(temp());
         shape := get_builtin_shape(g.kind);
-        a := e.circuit_arena;
-        enumerate shape.fields { i, field |
+        fields := get_fields(g, e.circuit[], a);
+        enumerate fields { i, field |
             continue :: local_return;
+            @if(e.hovered_cc.is_some() && i == index_of_button_field_hack) continue();
             out.clear(); get_string(t.buffers[i+I], out); text := out.items();
             
             old := get_field_string(e, c, g, field, true);
@@ -193,16 +197,72 @@ fn hover_gate(e: *EditState, i: ?i64, c: *Circuit) void = {
     };
     
     e.hovered_gate = i;
+    e.hovered_cc = .None;
     e.has_text_field = false;
     i := i || return();
     g := c.gates[i]&;
-    shape := get_builtin_shape(g.kind);
-    enumerate shape.fields { i, field |
+    if g.custom_id.id != 0 {
+        e.hovered_cc = (Some = g.custom_id);
+        ::AutoEq(Tc.CustomId); ::RefEq(Tc.CustomId);
+        if e.circuit.find(fn(it) => it.id == g.custom_id) { child |
+            t.buffers[I+index_of_button_field_hack].append_string(child.name);
+        };
+    };
+    fields := get_fields(g, e.circuit[], a);
+    enumerate fields { i, field |
         e.field_names[i] = field.name;
         buf := t.buffers[i+I];
         buf.append_string(get_field_string(e, c, g, field, false));
     };
-    e.has_text_field = shape.fields.len > 0;
+    e.has_text_field = fields.len > 0;
+}
+
+// TODO: field index in undo data gets confusing if you edit the other circuit. 
+//       should store static_value's id instead?
+fn get_fields(parent_gate: *Tc.Circuit.Gate, circuits: []Tc.Circuit, a: Alloc) []Tc.Builtin.EditField = {
+    shape := get_builtin_shape(parent_gate.kind);
+    @if(shape.body != .Custom) return(shape.fields);
+    child := circuits.find(fn(it) => it.id == parent_gate.custom_id) || return(shape.fields);
+    fields := @ref Tc.Builtin.EditField.list(shape.fields.len + child.probes.len + 1, temp());
+    @debug_assert_eq(index_of_button_field_hack, 0);
+    fields.push(name = "<- click to open");  // HACK: button
+    fields.push_all(shape.fields);
+    
+    for child.probes { i |
+        child_gate := child.gates[i]&;
+        kind := child_gate.kind;
+        if kind.group() == .Tc2 && kind.name(.Tc2) == .Static_value {
+            if child_gate.link_id == 0 {
+                child_gate.link_id = realtime_ns();
+            };
+            static_values := @if(parent_gate.settings.len > 2, parent_gate.settings.rest(2), empty());
+            settings_index := -1;
+            range(0, static_values.len/2) { i |
+                id, value := (static_values[i*2], static_values[i*2+1]);
+                if settings_index == -1 && id == child_gate.link_id {
+                    settings_index = i*2+1 + 2;
+                };
+            };
+            if settings_index == -1 {
+                n := parent_gate.settings.len;
+                s := a.alloc_zeroed(i64, n+2);
+                s.slice(0, n).copy_from(parent_gate.settings);
+                parent_gate.settings = s;
+                s[n] = child_gate.link_id;
+                settings_index = n + 1;
+            };
+        
+            fields.push(
+                name = @if(child_gate.label.len == 0, 
+                    @afmt(a, "#%", child_gate.link_id),  // escapes in e.field_names
+                    child_gate.label),
+                setting = (Some = settings_index),
+            );
+        };
+    };
+    // todo: at least show warning if too many. better just allocate more, need to do something if too many for height of the screen. 
+    fields.len = min(fields.len, max_gate_text_fields - reserved_buffers);
+    fields.items()
 }
 
 // TODO: warning if it didn't parse
@@ -232,7 +292,7 @@ fn set_field_string(e: *EditState, c: *Circuit, g: *Circuit.Gate, field: *Tc.Bui
         g.watched = empty();
         // TODO: && is ram. so it works if screen and ram have the same label
         @if(text != "") if c.gates.find(fn(it) => it.label == text) { target |
-            if target.link_id == 0 || target.link_id == -1 {
+            if target.link_id == 0 {
                 target.link_id = realtime_ns();
             };
             @if(g.link_id == target.link_id) return();
@@ -267,7 +327,7 @@ fn get_field_string(e: *EditState, c: *Circuit, g: *Circuit.Gate, field: *Tc.Bui
     ""
 }
 
-MenuAction :: @tagged(Show: Str, Toggle: *bool, Settings, EditMode, LevelMap, NewCircuit, ThisCircuit, AllCircuits, None, Fetch, Reset, StepBack, Copy);
+MenuAction :: @tagged(Show: Str, Toggle: *bool, Settings, EditMode, LevelMap, NewCircuit, ThisCircuit, AllCircuits, None, Fetch, Reset, StepBack, Copy, PopCircuit);
 fn get_menu_options(state: *State) []Ty(Str, MenuAction) = {
     e := state.edit&;
     idle := state.loader.progress != .Loading;
@@ -281,6 +341,7 @@ fn get_menu_options(state: *State) []Ty(Str, MenuAction) = {
         ("Step", @if(no_sim, .None, (Toggle = state.want_eval&))),
         ("Previous", @if(no_sim || state.tick < 0, .None, .StepBack)),
         ("Focus Keyboard", @if(no_sim || state.keyboard_data.is_none(), .None, (Toggle = state.keyboard_device_focused&))),
+        ("Back to Parent", @if(state.tree.len > 1, .PopCircuit, .None)),
         ("Undo Tree", @if(e.enable, (Toggle = e.show_undo_tree&), .None)),
         ("Reset", @if(no_sim, .None, .Reset)),
         ("Level Map", @if(idle && !e.enable, .LevelMap, .None)),
@@ -381,10 +442,11 @@ fn apply_menu_action(state: *State, i: i64) void = {
                 state.set_edit_mode(true);
                 state.copy_circuit();
             }
+            fn PopCircuit() => pop_tree_node(state);
             @default => ();
         };
             
-            if @is(action.tag(), .NewCircuit, .EditMode, .LevelMap, .Fetch, .Toggle, .Reset, .StepBack, .Copy) {
+            if @is(action.tag(), .NewCircuit, .EditMode, .LevelMap, .Fetch, .Toggle, .Reset, .StepBack, .Copy, .PopCircuit) {
                 return();
             };
             e.show_info_box = (Some = i);
@@ -524,7 +586,8 @@ do_settings_raw :: fn(state: *State, out: *List(u8), read: bool) void = {
         X("max_y", c.max.y&);
         X("min_x", c.min.x&);
         X("min_y", c.min.y&);
-        // TODO: if you make it not arch, it wont show in the list anymore and you'll never be able to find it again
+        // kinda confusing that if you make it not arch, it wont show in the list anymore 
+        // and you can only edit it by placing the cc in a different arch and opening from there. 
         X("is_arch", c.is_arch&);
     };
     
@@ -578,7 +641,7 @@ fn forget_already_compiled(circuits: []Tc.Circuit) void = {
         c.did_pin_layout = false;
         c.arity = (-1, -1);
         c.error = false;
-        if c.compiled.is_some() {
+        if c.compiled&.take().is_some() {
             each c.gates { it |
                 it.logical_gate_index = -1;
                 it.inline_record = 0xFFFFFFFF;
@@ -587,11 +650,13 @@ fn forget_already_compiled(circuits: []Tc.Circuit) void = {
                 it.logical.id = 0xFFFFFFFF;
             };
         };
-        c.compiled = .None;
         c.inlined&.clear();
+        c.probes&.clear();
+        c.visual&.clear();
     };
 }
 
+// TODO: annoying that making a new cc removes you from the parent
 fn new_circuit(state: *State) void = {
     a := state.edit.circuit_arena;
     state.ensure_holding_nothing();
@@ -763,6 +828,8 @@ fn perform_action_inner(e: *EditState, c: *Circuit, u: Circuit.UndoPayload) Circ
             // note: data,label,watched are aliased
             // TODO: no copy when going back and forth
             g.settings = g.settings.shallow_copy(a);
+            // TODO: letting link_id be assigned on first use means it will be a different random number if you toggle undo back and forth
+            g.link_id = 0;
             c.gates[it.dest] = g;
             // TODO: copy entries in .programs
             (DeleteGate = (i = it.dest, inverse_is_copy_of = it.i))

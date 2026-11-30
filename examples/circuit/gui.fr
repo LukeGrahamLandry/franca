@@ -414,7 +414,7 @@ fn on_render(state: *State, sapp: *Sapp.Self, sg: *Sg.Self) void = {
         self.gate_selection();
         generated := state.current_diagram().is_some() && state.current_diagram().unwrap()[].is_synthetic_level_map;
         if state.looking_at_examples || generated {
-            self.put_text("CHANGES MADE TO EXAMPLE CIRCUITS WILL NOT BE SAVED", self.text_spacing * vec2(0, 2), pack_rgba(255, 0, 0, 255));
+            self.put_text(@tfmt("CHANGES MADE TO % WILL NOT BE SAVED", @if(generated, "BUILTIN LEVEL MAP", "EXAMPLE CIRCUITS")), self.text_spacing * vec2(0, 2), pack_rgba(255, 0, 0, 255));
         }
     };
     
@@ -561,7 +561,8 @@ fn on_render(state: *State, sapp: *Sapp.Self, sg: *Sg.Self) void = {
         sdtx.canvas(text_w, text_h);
         
         // TODO: if select a primitive one, show just itself
-        each circuit.gates { gate |
+        for circuit.visual { gi |
+            gate := circuit.gates[gi]&;
             i := gate.logical_gate_index;
             if i != -1 {
             it := c.gates[i]&;
@@ -597,6 +598,14 @@ fn on_render(state: *State, sapp: *Sapp.Self, sg: *Sg.Self) void = {
         };
         
         state.finish_screens(sg);
+    };
+    
+    e := state.edit&;
+    @if(e.hovered_cc.is_some()) if e.active_buffer_index { buf_i |
+        if buf_i == reserved_buffers+index_of_button_field_hack {
+            self.open_gate = (Some = (.None, e.hovered_gate, false));
+            state.ensure_holding_nothing();
+        };
     };
     
     if(goto_undo, fn(i) => state.goto_undo_node(i));
@@ -1117,7 +1126,7 @@ fn draw_gate_squares(self: *Draw, circuit: *Tc.Circuit) void = {
                 sdtx.put("]");
             };
             
-            if state.show_wire_ref_lines {
+            if state.show_wire_ref_lines && it.link_id != 0 {
                 sdtx.put(@tfmt(" %", it.link_id));
             };
             
@@ -1642,8 +1651,9 @@ fn child_probes(self: *Draw, gate: *Tc.Circuit.Gate, parent: *Tc.Circuit) void =
     state, world := (self.state, self.world);
     inlined := gate.logical_gate_index == -1;
     c := world[gate.kind]&;
-    @if(!c.has_probes) return();
-    child := state.circuit.find(fn(it) => it.compiled.is_some() && it.compiled.Some.id == gate.kind.id) || return();
+    @if(c.usage.is_null() || c.diagram.uge(state.circuit.len)) return();
+    child := state.circuit[c.diagram]&;
+    @if(child.id != gate.custom_id) return();
     pos := gate.pos + gate.mystery_spice_for_custom_pins;
     
     prev_instance := self.base_instance;
@@ -1651,7 +1661,8 @@ fn child_probes(self: *Draw, gate: *Tc.Circuit.Gate, parent: *Tc.Circuit) void =
     if !inlined {
         self.base_instance = self.instance_by_gate(parent_c, gate.logical_gate_index);
     };
-    each child.gates { it |
+    for child.probes { gi |
+        it := child.gates[gi]&;
         i := it.logical_gate_index;
         is_probe := false
             || (it.kind.group() == .Tc1 && it.kind.name(.Tc1) == .ProbeWireBit)
@@ -1918,6 +1929,7 @@ EditState :: @struct {
     placing_type := zeroed(ComponentId); 
     placing_custom_id: ?Tc.CustomId = .None;
     
+    hovered_cc: ?Tc.CustomId = .None;
     hovered_gate: ?i64 = .None;  // the one currently being edited by the text boxes. 
     last_click_time := 0;  // for double click to edit gate
     is_double_click := false;
@@ -2405,6 +2417,10 @@ fn pop_tree_node(state: *State) void = {
     @if(state.tree.len <= 1) return();
     state.dirty = true;
     state.stash_undo();
+    state.ensure_holding_nothing();
+    @if(state.edit.enable) if state.current_diagram() { c |
+        update_exposed_pins_for_editor(c, state.edit.circuit_arena);
+    };
     prev := state.tree&.pop().unwrap();
     state.unstash_undo();
     state.pos = prev.saved.pos;
@@ -2761,8 +2777,10 @@ fn on_event(state: *State, sapp: *Sapp.Self, event: *Sapp.Event) void = {
             tick_off := @if(event.modifiers.get(.super) == 1, 1000, tick_off);
             @match(event.key_code) {
                 fn ESCAPE() => {
-                    state.close_info_box();
-                    if e.enable {
+                    // TODO: if nothing go back to level map?
+                    pop := !e.enable || (e.active_buffer_index.is_none() && e.hovered_gate.is_none());
+                    if !pop {
+                        state.close_info_box();
                         if state.current_diagram() { c |
                             hover_gate(e, .None, c);
                         };

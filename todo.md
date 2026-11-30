@@ -94,6 +94,13 @@ TODO: since you're not allowed to change sgl.texturing_enabled for different ver
   - show gate def lines for io
   - test that don't crash if try to load a circuit with circular dependency in CCs (seperately from that the editor doesn't let you create one)
   - test: ram 256 bytes. load port 32 bit with address 255. so the data.rest(address.umod(data.len)) is too small
+  - allow running slower than 60hz
+  - confirm if try to make really big ram (and disallow gracefully on wasm32)
+    - if big, don't set_zeroed. reallocate every time so pages can be sparse. 
+  - let you change where 0,0 is? so you can fix move where the official node of the gate is relative to the pins?
+    in tc it doesn't matter because you never see the official node, the shape is make from other gates.
+  - would be cool to open gate by zooming in really far and pop by zooming out. 
+    even better if i render a preview so it looks like its actually part of your circuit but that's more involved. 
 ```
 // TODO: bundle the source files the jit needs so binary is self contained
 // TODO: for paste/dragndrop: choose (replace all, replace one, add new, view without saving).
