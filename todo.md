@@ -69,9 +69,7 @@ TODO: since you're not allowed to change sgl.texturing_enabled for different ver
   - edit wire comments/colours
   - now that i have enough to compare, try to make the level code less verbose
   - circuit list levels it should pass so you can auto-test everything when you change a cc you use a lot
-  - dont store is_arch (used for compile bidirectional differently) in circuit. 
-    store show_in_cc_menu and show_in_arch_menu and just compile differently 
-    if it is the top level thing. 
+  - store show_in_cc_menu and show_in_arch_menu seperately so its not annoying to reuse an arch (ex. solution to a past level)
   - be able to undo load/rename/delete circuit?
   - have an option to clear undos (or export circuit.txt without them)
   - dont load the undo graph until select circuit

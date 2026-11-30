@@ -685,7 +685,7 @@ compile_circuit_rec :: fn(circuits: []Circuit, root_index: i64, components: *Lis
     find_links_for_lastest_component(c, components.items(), linkables, warn);
     
     @if(c.has_bidirectional_pins) each gates { it |
-        if it.temporary_auto_width && gate_name(it.kind, .Tc2) != .Static_value {| it.param = 0; };
+        if it.temporary_auto_width && gate_name(it.kind, .Tc2) != .Static_value {| it.param = 0; it.temporary_width_known = false; };
     };
 }
 
@@ -880,6 +880,7 @@ inline_for_bidirectional_gates :: fn(parent: *Circuit, child_logical: *Component
             inputs = w.rest(gate.outputs.len), 
             param = gate.param, 
             temporary_auto_width = gate.temporary_auto_width, 
+            temporary_width_known = gate.temporary_width_known,
             temporary_disconnected_pins_bitset = gate.temporary_disconnected_pins_bitset,
             temporary_bit_width_for_constant = gate.temporary_bit_width_for_constant,  // TODO: unit test that needs this
             inline_record = parent.inlined.len.trunc() - 1,
@@ -900,16 +901,15 @@ inline_for_bidirectional_gates :: fn(parent: *Circuit, child_logical: *Component
                 id, value := (static_values[i*2], static_values[i*2+1]);
                 if !found && id == link_id {
                     found = true;
-                    // TODO: same problem for computed one
-                    // TODO: impl doesn't sign extend
-                    old := value;
-                    value: i64 = value.intcast().zext();
-                    @if(old != value.intcast().intcast()) @println("TODO: truncated static value % -> %", old, value);
-                    new.get_param(.StaticValue)[] = construct(value = value, valid = 1);  // :NonZeroParam
+                    new.param = value;
                 };
+            };
+            if !found {
+                new.param = 0;
             };
             // now it's fixed even if this parent is inlined somewhere else
             new.temporary_auto_width = false;
+            new.temporary_width_known = true;
             @if(!found) @println("warn: couldn't find inner Static_value");
         };
     };
@@ -1405,7 +1405,7 @@ pack_param :: fn(circuits: []Circuit, c: *Circuit, it: *Circuit.Gate, gate_i: i6
                     @if(s.len < 3) return(0);
                     width, shift := (s[0], s[2]);
                     @if(width == MIN_i64) @fmtln(warn, "auto width static indexer?");
-                    s: Builtin.Settings.StaticIndex = construct(width = width, shift = shift.abs(), left = int(shift < 0), valid = 1);
+                    s: Builtin.Settings.StaticIndex = construct(width = width, shift = shift.abs(), left = int(shift < 0));
                     param = s.repr.bitcast();
                 }
                 fn Segment_display() => {
@@ -1594,7 +1594,7 @@ fn insert_bit_width_casts(components: []Component, gates: *List(Component.Gate),
         };
     };
     
-    work := infer_auto_width(components, gates.items(), width.items(), c, logical_to_circuit, width_known&, circuits, warn);
+    work := infer_auto_width(components, gates.items(), width.items(), c, logical_to_circuit, width_known&, circuits, warn, has_bidirectional_pins);
     @if(!has_bidirectional_pins) for work { i |
         // TODO: report the dependency chain of wires in a readable way
         @fmtln(warn, "failed to infer width of % (in %)", components[gates[i].kind.id.zext()].name, c.name);
@@ -1680,11 +1680,11 @@ fn insert_bit_width_casts(components: []Component, gates: *List(Component.Gate),
     width.items()
 }
 
-infer_auto_width :: fn(components: []Component, gates: []Component.Gate, width: []u8, c: *Circuit, logical_to_circuit: []i64, width_known: *DynamicBitSet, circuits: []Circuit, warn: *List(u8)) []i64 = {
+infer_auto_width :: fn(components: []Component, gates: []Component.Gate, width: []u8, c: *Circuit, logical_to_circuit: []i64, width_known: *DynamicBitSet, circuits: []Circuit, warn: *List(u8), has_bidirectional_pins: bool) []i64 = {
     work := @ref i64.list(temp());
     range(1, gates.len - 1) { i |
         it := gates[i]&;
-        if group(it.kind) == .Tc2 && it.temporary_auto_width && it.param == 0 {
+        if group(it.kind) == .Tc2 && it.temporary_auto_width && !it.temporary_width_known {
             work.push(i);
         };
     };
@@ -1703,11 +1703,14 @@ infer_auto_width :: fn(components: []Component, gates: []Component.Gate, width: 
             };
             param := 0; 
             
+            special := false;
             if @is(k, .Splitter_word_8, .Splitter_word_4, .Splitter_word_2) {
+                special = true;
                 param = width[gate.inputs[0].id.zext()].zext().align_to(gate.outputs.len).div(gate.outputs.len);
             };
             
             if @is(k, .Maker_word_2, .Maker_word_4, .Maker_word_8) {
+                special = true;
                 x: u8 = 0;
                 enumerate gate.inputs { i, id |
                     x = max(x, width[id.id.zext()]);
@@ -1719,6 +1722,7 @@ infer_auto_width :: fn(components: []Component, gates: []Component.Gate, width: 
             };
             
             if @is(k, .Concatenator_2, .Concatenator_4, .Concatenator_8) {
+                special = true;
                 // disconnected input pins contribute zero bits of width, not one. 
                 enumerate gate.inputs { i, id |
                     if gate.temporary_disconnected_pins_bitset.bit_and(1.shift_left(i + 1)) == 0 {
@@ -1734,6 +1738,7 @@ infer_auto_width :: fn(components: []Component, gates: []Component.Gate, width: 
             
             @match(k) {
                 fn Static_eval() => {
+                    special = true;
                     @debug_assert(gate_i[].ult(logical_to_circuit.len), "aaa");
                     expression := find_static_eval_expression(circuits, c, logical_to_circuit, gate_i[], gate, components) || {
                         @fmtln(warn, "didnt find inlined thing for static_eval");
@@ -1744,23 +1749,26 @@ infer_auto_width :: fn(components: []Component, gates: []Component.Gate, width: 
                         @fmtln(warn, "failed to evaluate (%): %", expression, msg);
                         continue(true);
                     });
-                    p: Builtin.Settings.StaticValue = construct(value = R, valid = 1);  // :NonZeroParam
-                    param = p.repr.bitcast();
+                    param = R;
                 }
-                fn Static_value() => panic("after being inlined, temporary_auto_width=false so won't get here");
+                fn Static_value() => {
+                    @if(has_bidirectional_pins) continue(false);
+                    panic("after being inlined, temporary_auto_width=false so won't get here");
+                };
                 fn Static_indexer_config() => {
+                    special = true;
                     (s: i64, w: i64) := (width[gate.inputs[1].id.zext()].zext(), width[gate.inputs[2].id.zext()].zext());
-                    p: Builtin.Settings.StaticIndex = construct(width = w, shift = s, left = 0, valid = 1 /* zero param means not done */);
+                    p: Builtin.Settings.StaticIndex = construct(width = w, shift = s, left = 0);
                     param = p.repr.bitcast();
                 }
                 fn Delay_line_word_config() => {
+                    special = true;
                     param = width[gate.inputs[1].id.zext()].zext();
                 }
                 @default => ();
             };
             
-            shape := get_builtin_shape(gate.kind);
-            @if(param == 0) if !shape.has_param || @is(k, .Add, .Less_s, .Asr, .Clz, .Ctz) {
+            if !special {
                 x: u8 = 0;
                 enumerate gate.inputs { i, id |
                     x = max(x, width[id.id.zext()]);
@@ -1768,7 +1776,7 @@ infer_auto_width :: fn(components: []Component, gates: []Component.Gate, width: 
                 param = x.zext();
             };
             
-            if param != 0 {
+                gate.temporary_width_known = true;
                 gate.param = param;
                 changed = true;
                 bit_width := get_bit_width(components, gate);
@@ -1777,9 +1785,7 @@ infer_auto_width :: fn(components: []Component, gates: []Component.Gate, width: 
                     // TODO: multiple auto width switches might output to the same wire. dont know width until seen all of them
                     width_known.set(id.id.zext());
                 };
-            };
-            
-            param == 0
+            false
         };
         changed
     };
@@ -1856,7 +1862,7 @@ insert_consts_for_dead_wires :: fn(components: []Component, gates: *List(Compone
 
 fn get_bit_width(components: []Component, it: *Component.Gate) []u8 = {
     if @is(it.kind.group(), .Tc1, .Tc2) {
-        if it.temporary_auto_width && it.param == 0 {
+        if it.temporary_auto_width && !it.temporary_width_known {
             return empty();
         };
         shape := get_builtin_shape(it.kind);
@@ -1864,7 +1870,7 @@ fn get_bit_width(components: []Component, it: *Component.Gate) []u8 = {
         
         if group(it.kind) == .Tc2 {
             k := name(it.kind, .Tc2);
-            if k == .Constant && it.temporary_bit_width_for_constant.ule(64) {
+            if k == .Constant {
                 r[0] = it.temporary_bit_width_for_constant.trunc();
             };
             if @is(k, .Maker_word_2, .Maker_word_4, .Maker_word_8) {
@@ -1892,8 +1898,7 @@ fn get_bit_width(shape: *Tc.Builtin.Template, param: i64) []u8 = {
         r := temp().alloc_init(u8, shape.pins.len, fn(_) => param.trunc());
         
         if k == .Constant {
-            // TODO: this is wrong if i try to use it for the static eval width math
-            r[0] = @if(param == 0, 1, 64 - param.leading_zeros().trunc());
+            // patched by caller
             return r;
         };
         
