@@ -1,0 +1,198 @@
+// TODO: at least be able to export frame at every yield. 
+//       better would be to play it in the ui but that's more involved. 
+// TODO: be able to run just the logic on targets without graphics
+
+main :: fn() void = {
+    sg := @ref zeroed(Sg.Self);
+    a := general_allocator();
+    setup(sg, (environment = Easy'headless_environment(), allocator = a));
+    surface := zeroed(@struct(img: Sg.Image, d_img: Sg.Image, att: Sg.Attachments));
+    Headless'init_offscreen_att(sg, surface&, 256, 256);
+    for tests { f |
+        app, state := Headless'init_headless_app2(State, sg, surface.att, 256, 256, a);
+        t: Test = (state = state, app = app); t := t&;
+        t.yield();  // init
+        
+        mark := temp().mark();
+        f(t);
+        temp().reset(mark);
+        
+        app'desc'cleanup_cb(app.desc.user_data);
+    };
+    Headless'drop_offscreen_att(sg, surface&);
+    @println("ok (% tests)", tests.len());
+}
+
+// TODO: be able to use the helpers from tc/test/Harness and tests/gpu/Test too? 
+//       then could have tests here for multiple layers.
+Test :: @struct {
+    state: *State #use;
+    app: *Sapp.Self;
+};
+
+Headless :: import("@/tests/gpu.fr")'local_scope;
+driver :: fn(vtable: *ImportVTable) void = Easy'build_for_graphics2(vtable, @source_file_name(), true);
+#use("@/graphics/lib.fr");
+#use("@/examples/circuit/gui.fr");
+#use("@/examples/circuit/editor.fr");
+#use("@/examples/circuit/eval.fr");
+Tc :: import("@/examples/circuit/tc/load.fr");
+
+fn yield(t: *Test) void = {
+    t.dirty = true;
+    n := 0;
+    dowhile {
+        if t.app.init_called && !@is(t.loader.progress, .Idle, .Ready) {
+            usleep(5000);  // TODO: use the futex instead
+        };
+        mark := temp().mark();
+        t.app.frame();
+        temp().reset(mark);
+        n += int(t.loader.progress == .Idle);
+        @debug_assert_lt(n, 60, "dirty for a long time");
+        t.loader.progress != .Idle || t.dirty
+    };
+}
+
+fn new_circuit(t: *Test) Tc.CustomId = {
+    t.state.new_circuit();
+    id := t.circuit[t.circuit.len-1].id;
+    t.yield();
+    id
+}
+
+fn settings(t: *Test, new: Str) void = {
+    t.do_menu("Settings");
+    buf := t.state.edit.text_box.buffers[t.state.edit.active_buffer_index.expect("in menu")];
+    buf.clear_text();
+    buf.append_string(new);
+    t.state.close_info_box();
+}
+
+fn open_top_level(t: *Test, id: Tc.CustomId) void = {
+    if true {  // on_render.open_arch
+        t.state.warnings&.clear();
+        i := t.circuit.index_of(fn(it) => it.id == id).unwrap();
+        load_circuit_index_async(t.state, i, t.state.world.tc_file_loader_device);
+    };
+    t.yield();
+    @if(!t.edit.enable) t.do_menu("Edit Mode");
+}
+
+fn do_menu(t: *Test, name: Str) void = {
+    names := t.state.get_menu_options();
+    i := names.index_of(fn(it) => it._0 == name).expect("menu");
+    @assert(!names[i]._1&.is(.None), "menu (%) is inactive", name);
+    t.state.apply_menu_action(i);
+    t.yield();
+}
+
+fn new_gate(t: *Test, cc: Tc.CustomId) void = {
+    e := t.state.edit&;
+    @assert(e.enable, "new_gate but not in edit mode");
+    e.action = .NewGate;
+    e.placing_type = get_component_by_name("Custom_v2", builtin_components);
+    e.placing_custom_id = (Some = cc);
+    t.yield();
+    @assert(e.selected_gate.is_some(), "new_gate but not selected");
+}
+
+fn new_gate(t: *Test, builtin: Str) void = {
+    e := t.state.edit&;
+    @assert(e.enable, "new_gate but not in edit mode");
+    e.action = .NewGate;
+    e.placing_type = get_component_by_name(builtin, builtin_components);
+    e.placing_custom_id = .None;
+    t.yield();
+    @assert(e.selected_gate.is_some(), "new_gate but not selected");
+}
+
+fn show_tree(t: *Test) Str = {
+    out := @ref u8.list(temp());
+    each t.tree { it |
+        if it.diagram_circuit { c |
+            @fmt(out, "%>", t.circuit[c].name);
+        } else {
+            @fmt(out, "?>");
+        };
+    };
+    out.items()
+}
+
+fn expect_tree(t: *Test, want: Str) void = @assert_eq(want, t.show_tree());
+
+fn click(t: *Test, tc_pos: Vec2) void = {
+    t.hack_force_logical_mouse_pos_for_test = (Some = tc_pos);
+    t.clicked = true;
+    t.yield();
+}
+
+fn double_click(t: *Test, tc_pos: Vec2) void = {
+    t.edit.is_double_click = true;
+    t.click(tc_pos);
+}
+
+fn set_field(t: *Test, name: Str, value: Str) void = {
+    e := t.edit&;
+    @assert(e.enable && e.hovered_gate.is_some(), "can't edit field without hover (% = %)", name, value);
+    i := e.field_names.index_of(name) || @panic("missing field %", name);
+    e.active_buffer_index = (Some = i + reserved_buffers);
+    t.yield();
+    i := e.active_buffer_index || return();  // might be the button hack
+    buf := e.text_box.buffers[i];
+    buf.clear_text();
+    buf.append_string(value);
+    t.yield();
+}
+
+fn unselect(t: *Test) void = {
+    @if(t.edit.active_buffer_index.is_none() && t.edit.hovered_gate.is_none()) return();
+    t.click(vec2(-9999999));
+    t.yield();
+    @assert(t.edit.hovered_gate.is_none());
+}
+
+fn wire(t: *Test, a: Vec2, b: Vec2) void = {
+    t.click(a);
+    @assert(t.edit.placing_wire_start.is_some(), "wire no start");
+    t.click(b);
+    @assert(t.edit.placing_wire_start.is_none(), "wire no stop");
+}
+
+tests :: @const_slice(@as(@FnPtr(t: *Test) void)
+fn(t) = {
+    t.looking_at_examples = true;
+    t.expect_tree("Level Map>");
+    top := t.new_circuit();
+    t.settings("name=TestArch\nis_arch=true\n");
+    t.expect_tree("TestArch>");
+    cc := t.new_circuit();
+    t.settings("name=AddOne\nis_arch=false\nmax_x=10\nmax_y=10\nmin_x=-10\nmin_y=-10\n");
+    t.expect_tree("AddOne>");
+    t.open_top_level(top);
+    t.new_gate(cc);
+    t.click(vec2(10));
+    @assert(t.edit.selected_gate.is_none());
+    t.double_click(vec2(10));
+    t.set_field("<- click to open", "");
+    t.unselect();
+    t.expect_tree("TestArch>AddOne>");
+    
+    t.new_gate("Cc_input"); t.click(vec2(-4, 0));
+    t.new_gate("Cc_output"); t.click(vec2(5, 8));
+    t.new_gate("On_v2"); t.click(vec2(-3, 5));
+    t.new_gate("Add"); t.click(vec2(0, 4));
+    @assert_eq(t.state.current_diagram().unwrap()[].gates.len, 4);
+    t.wire(vec2(-1, 0), vec2(-1, 3));
+    t.wire(vec2(-2, 5), vec2(-1, 5));
+    t.wire(vec2(2, 4), vec2(2, 8));
+    @assert_eq(t.state.current_diagram().unwrap()[].wires.len, 3);
+    
+    t.do_menu("Back to Parent");
+    t.expect_tree("TestArch>");
+    // TODO: connect pins to arch io and then do a test
+    
+    t.do_menu("Edit Mode");
+    t.do_menu("Step");
+},
+);

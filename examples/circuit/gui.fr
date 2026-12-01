@@ -101,6 +101,8 @@ State :: @rec @struct {
     // only know part way through rendering so won't highlight all the parts on the first frame. 
     // remember for next frame to get all the nodes. 
     prev_emphasized_wire: ?WireId;
+    
+    hack_force_logical_mouse_pos_for_test: ?Vec2;
 };
 
 CircuitNode :: @struct {
@@ -365,9 +367,11 @@ fn on_render(state: *State, sapp: *Sapp.Self, sg: *Sg.Self) void = {
         sdtx = sdtx,
         have_logic = have_logic,
         mouse_world_pos = (state.mouse_pos - state.pos) / state.scale / screen_scale,
+        mouse_tc_pos = vec2(0),  // needs to be patched whenever diagram_pos changes
         out = @ref u8.list(32, temp()),
         label_sdtx = state.edit.text_box.text.default_context&,
     ); self := self&;
+    self.set_diagram_pos(vec2(0));
     
     if state.gfx_error_last_frame {
         show_alert("TOO MANY VERTICES", sdtx, sapp);
@@ -553,7 +557,8 @@ fn on_render(state: *State, sapp: *Sapp.Self, sg: *Sg.Self) void = {
         c := world[c]&;
         @if(c.error) break(); 
         if state.split_graphics_and_wires {
-            self.diagram_pos += self.tc_to_world_pos(vec2(0, 0)) - self.tc_to_world_pos(vec2(0, abs(circuit.max.y - circuit.min.y)));
+            shift := self.tc_to_world_pos(vec2(0, 0)) - self.tc_to_world_pos(vec2(0, abs(circuit.max.y - circuit.min.y)));
+            self.set_diagram_pos(self.diagram_pos + shift);
         };
 
         sdtx.desc.char_height /= 1.5;
@@ -583,7 +588,7 @@ fn on_render(state: *State, sapp: *Sapp.Self, sg: *Sg.Self) void = {
                 fn Screen() => self.screen(gate, c, i, it);
                 fn Push_button() => {
                     // TODO: in cc need to unpress if you ESC to do up while holding mouse. 
-                    on := state.left_mouse_down && self.hovering_node(self.tc_to_world_pos(gate.pos));
+                    on := state.left_mouse_down && self.hovering_node(gate.pos);
                     state.world.storage[self.instance_by_gate(c, i)] = int(on);
                 };
                 fn Probe_wire_bit() => self.probe_bit(gate.pos, c, i);
@@ -618,13 +623,6 @@ fn on_render(state: *State, sapp: *Sapp.Self, sg: *Sg.Self) void = {
         state.open_gate(a, b, c);
     };
     
-    @if(state.loader.progress != .Loading) if open_arch { i |
-        state.close_info_box();
-        state.dirty = true;
-        state.warnings&.clear();
-        load_circuit_index_async(state, i, state.world.tc_file_loader_device);
-    };
-    
     // TODO: option to disable the compiler per circuit. no point compiling the level map that will only ever run one tick at a time.
     @if(state.loader.progress == .Idle) if self.open_level { i |
         state.close_info_box();
@@ -637,7 +635,7 @@ fn on_render(state: *State, sapp: *Sapp.Self, sg: *Sg.Self) void = {
             if state.levels[i].default_circuit { c |
                 if state.circuit.index_of(fn(it) => it.id == c) { c |
                     new = true;
-                    load_circuit_index_async(state, c, state.world.tc_file_loader_device);
+                    open_arch = (Some = c);
                 };
             };
             @if(!new) if state.current_diagram() { c |
@@ -646,12 +644,17 @@ fn on_render(state: *State, sapp: *Sapp.Self, sg: *Sg.Self) void = {
                     state.new_circuit();
                     // compile so it doesn't say "load error",
                     // and put in not edit mode to start so it has a level inited and the suggested components highlight properly
-                    load_circuit_index_async(state, state.circuit.len-1, state.world.tc_file_loader_device);
+                    open_arch = (Some = state.circuit.len-1);
                 };
             };
             if !new {
                 state.reset();
             };
+    };
+    
+    @if(state.loader.progress != .Loading) if open_arch { i |
+        state.warnings&.clear();
+        load_circuit_index_async(state, i, state.world.tc_file_loader_device);
     };
     
     sgl.end();
@@ -685,6 +688,7 @@ Draw :: @struct {
     emphasized_wire_positions: RawList(Vec2) = empty();
     hovered_wire_index: ?i64 = .None;
     mouse_world_pos: Vec2;
+    mouse_tc_pos: Vec2;
     wires: []WireValue = empty();
     wire_value_colour: Array(u32, 2) = (pack_rgba(150, 150, 255, 255), pack_rgba(255, 0, 150, 255));
     out: *List(u8);
@@ -1035,6 +1039,11 @@ fn show_wire_value(self: *Draw, id: WireId, is_for_graphical_node: bool) = {
     sdtx.put(" ");
 };
 
+fn set_diagram_pos(self: *Draw, pos: Vec2) void = {
+    self.diagram_pos = pos;
+    self.mouse_tc_pos = self.state.hack_force_logical_mouse_pos_for_test || self.world_to_tc_pos(self.mouse_world_pos);
+}
+
 // TODO: still draw warnings if loaded 0 graphical circuits (ex. cli arg of circuit.data with bad version)
 //       (better might be to do auto layout for the defs.fr and then always have a graphical circuit)
 fn draw_circuit_background(self: *Draw, circuit: *Tc.Circuit) void = {
@@ -1043,7 +1052,7 @@ fn draw_circuit_background(self: *Draw, circuit: *Tc.Circuit) void = {
     size := abs(hi - lo);
     circuit_top_right := self.tc_to_world_pos(lo + vec2(size.x, 0));
     goal_top_right := self.text_spacing * vec2(-30, 2);
-    self.diagram_pos = goal_top_right - circuit_top_right;
+    self.set_diagram_pos(goal_top_right - circuit_top_right);
     
     {  // vaguely the grid for custom component pins
         grid_size :: 8;
@@ -1079,10 +1088,7 @@ fn draw_circuit_background(self: *Draw, circuit: *Tc.Circuit) void = {
     sdtx.put(circuit.name);
 };
 
-fn hovering_node(self: *Draw, b: Vec2) bool = {
-    W, p := (self.wire_node_width, self.mouse_world_pos);
-    p.y < b.y + W/2 && p.y > b.y - W/2 && p.x > b.x - W/2 && p.x < b.x + W/2
-}
+fn hovering_node(self: *Draw, tc: Vec2) bool = tc == self.mouse_tc_pos;
 
 fn draw_gate_squares(self: *Draw, circuit: *Tc.Circuit) void = {
     sdtx, state, sgl, W := (self.sdtx, self.state, self.draw&, self.wire_node_width);
@@ -1090,7 +1096,7 @@ fn draw_gate_squares(self: *Draw, circuit: *Tc.Circuit) void = {
     had_hover := false;
     enumerate circuit.gates { g_gate_index, it |
         b := self.tc_to_world_pos(it.pos);
-        hover := self.hovering_node(b) && e.no_selection();
+        hover := self.hovering_node(it.pos) && e.no_selection();
         hover := hover || (e.hovered_gate || -1) == g_gate_index;
         sgl.color = pack_rgba(100, 100, 100, 255);
         if hover {
@@ -1182,7 +1188,7 @@ fn draw_wires(self: *Draw, circuit: *Tc.Circuit) void = {
         enumerate wire.path { i, it |
             sgl.color = base_colour;
             b := self.tc_to_world_pos(it.pos);
-            hover := self.hovering_node(b);
+            hover := self.hovering_node(it.pos);
             if hover && wire.logical.id != 0xFFFFFFFF && !already_wrote_position {
                 self.start_hovering_wire(wire.logical);
                 self.emphasized_wire_positions&.push(self.world_to_text_pos(b), temp());
@@ -1273,14 +1279,15 @@ fn draw_pin_lines(self: *Draw, circuit: *Tc.Circuit) void = {
         
         info := Tc'get_builtin_shape(it.kind);
         for_pins(info, it, state.circuit) { i, dx, dy |
-            b := self.tc_to_world_pos(it.pos + vec2(dx.float().cast(), dy.float().cast()));
+            pin_pos := it.pos + vec2(dx.float().cast(), dy.float().cast());
+            b := self.tc_to_world_pos(pin_pos);
             
             out_arity, in_arity := get_arity(info, it, state.circuit, @static u8.list(panicking_allocator));
             is_input := i >= out_arity;
             sgl.color = pack_rgba(0, 100 * int(in_arity + out_arity > 0), 100 * int(!is_input), 255);
             sgl.line(a, b, W/4);
             
-            hover := self.hovering_node(b);
+            hover := self.hovering_node(pin_pos);
             if hover {
                 sdtx.pos = self.world_to_text_pos(b) + vec2(0, self.wire_hover_count);
                 sdtx.color = pack_rgba(255, 255, 255, 255);
@@ -1383,7 +1390,7 @@ fn draw_undo_tree(self: *Draw) ?i64 = {
             pos := graph[id].pos;
             b := self.tc_to_world_pos(pos);
             sgl.color = pack_rgba(100, 50 + 150*int(graph[id].current), 50, 255);
-            if self.hovering_node(b) {
+            if self.hovering_node(pos) {
                 sdtx.pos = self.world_to_text_pos(b);
                 sdtx.put(@tfmt("id=%", id));
                 if node.time != 0 {
@@ -1421,9 +1428,9 @@ fn draw_undo_tree(self: *Draw) ?i64 = {
                 b := self.tc_to_world_pos(graph[id].pos);
                 a := self.tc_to_world_pos(graph[it.action.child_state_id].pos);
                 
-                line_pos := self.tc_to_world_pos((graph[id].pos + graph[it.action.child_state_id].pos) / 2);
+                line_pos := (graph[id].pos + graph[it.action.child_state_id].pos) / 2;
                 if self.hovering_node(line_pos) {
-                    sdtx.pos = self.world_to_text_pos(line_pos);
+                    sdtx.pos = self.world_to_text_pos(self.tc_to_world_pos(line_pos));
                     s := slowly_display_transition(state, it.action, id) || "";
                     sdtx.put(@tfmt("  % -> %; %; ", id, it.action.child_state_id, it.action.data&.tag()));
                     sdtx.put(s);
@@ -1636,7 +1643,7 @@ fn level_gate(self: *Draw, pos: Vec2, c: *Component, i: i64) void = {
     b := self.tc_to_world_pos(pos);
     sgl.color = pack_rgba(255 * int(!data.output), 255 * int(data.input), 255 * int(data.level_index == -1), 255);
     sgl.line(b - vec2(0, W/2), b + vec2(0, W/2), W);
-    on := self.hovering_node(self.tc_to_world_pos(pos)) && state.either_clicked&.take();
+    on := self.hovering_node(pos) && state.either_clicked&.take();
     if on && data.level_index != -1 {
         if data.input || self.show_wire_ref_lines {
             self.open_level = (Some = data.level_index.intcast());
@@ -1674,7 +1681,7 @@ fn child_probes(self: *Draw, gate: *Tc.Circuit.Gate, parent: *Tc.Circuit) void =
             // TODO: screen->ram lines should be conditional like this too because the tend to be ugly going across a bunch of wires 
             // so you can see who the probe belongs to
             b := self.tc_to_world_pos(pos);
-            if self.hovering_node(b) {
+            if self.hovering_node(pos) {
                 a := self.tc_to_world_pos(gate.pos);
                 sgl, W := (self.draw&, self.wire_node_width);
                 sgl.color = pack_rgba(200, 50, 200, 150);
@@ -1963,7 +1970,7 @@ fn update_edit(self: *Draw, c: *Tc.Circuit, circuits: []Tc.Circuit) void = {
     in_bounds :: fn(p) => p.x >= c.min.x && p.y >= c.min.y && p.x <= c.max.x && p.y <= c.max.y;
     if e.selected_gate { gate_i |
         gate := c.gates[gate_i]&;
-        new := self.world_to_tc_pos(self.mouse_world_pos);
+        new := self.mouse_tc_pos;
         if !(new == gate.pos) {
             gate.pos = new;
             state.dirty = true;
@@ -1987,7 +1994,7 @@ fn update_edit(self: *Draw, c: *Tc.Circuit, circuits: []Tc.Circuit) void = {
     
     if e.placing_wire_start { start |
         a := self.tc_to_world_pos(start);
-        rounded := self.world_to_tc_pos(self.mouse_world_pos);
+        rounded := self.mouse_tc_pos;
         inside := in_bounds(rounded);
         sgl.color = pack_rgba(100 + 150*int(!inside), 50, 50, 255);
         
@@ -2029,6 +2036,13 @@ fn update_edit(self: *Draw, c: *Tc.Circuit, circuits: []Tc.Circuit) void = {
         };
     };
     
+    // highlight the square where you'd be placing a wire
+    if e.action == .None && e.no_selection() && e.show_info_box.is_none() && e.hovered_gate.is_none() && self.hovered_wire_index.is_none() && in_bounds(self.mouse_tc_pos) {
+        b := self.tc_to_world_pos(self.mouse_tc_pos);
+        sgl.color = pack_rgba(0, 0, 0, 40);
+        sgl.line(b - vec2(0, W/2), b + vec2(0, W/2), W);
+    };
+    
     state.dirty = state.dirty || e.action != .None;
     @match(e.action) {
         fn NewGate() => {
@@ -2045,7 +2059,7 @@ fn update_edit(self: *Draw, c: *Tc.Circuit, circuits: []Tc.Circuit) void = {
             gate.logical_gate_index = -1;
             gate.port_linked_list = -1;
             gate.kind = e.placing_type;
-            gate.pos = self.world_to_tc_pos(self.mouse_world_pos);
+            gate.pos = self.mouse_tc_pos;
             
             shape := get_builtin_shape(gate.kind);
             if shape.fields.contains(fn(it) => it.name == "Width") {
@@ -2072,7 +2086,7 @@ fn update_edit(self: *Draw, c: *Tc.Circuit, circuits: []Tc.Circuit) void = {
             if e.selected_gate&.take() { i |
                 perform_new_action(e, c, (DeleteGate = (i = i)));
             } else {
-                pos := self.world_to_tc_pos(self.mouse_world_pos);
+                pos := self.mouse_tc_pos;
                 enumerate c.wires { i, it |
                     each it.path { p |
                         if p.pos == pos {
@@ -2101,7 +2115,7 @@ fn update_edit(self: *Draw, c: *Tc.Circuit, circuits: []Tc.Circuit) void = {
     
     if e.no_selection() && state.clicked&.take() {
         break :: local_return;
-        rounded := self.world_to_tc_pos(self.mouse_world_pos);
+        rounded := self.mouse_tc_pos;
         @if(!in_bounds(rounded)) break();
         enumerate c.gates { i, it |
             @if(it.pos == rounded) break();
@@ -2447,6 +2461,7 @@ fn current_diagram(state: *State) ?*Tc.Circuit = {
 }
 
 fn on_init(state: *State, sapp: *Sapp.Self, sg: *Sg.Self) void = {
+    state.hack_force_logical_mouse_pos_for_test = .None;
     state.show_suggested_components = true;
     state.show_logic_trace = true;
     state.show_wire_comments = true;
@@ -2569,7 +2584,8 @@ fn reset(state: *State) void = {
     c := state.circuit[i]&;
     Tc'set_initial_data_verbose(world, state.circuit, root, 0, state.warnings&);
     
-    each c.gates { g |
+    for c.visual { gi |
+        g := c.gates[gi]&;
         if group(g.kind) == .Tc2 && Tc'gate_name(g.kind, .Tc2) == .Level_gate && g.logical_gate_index != -1 {
             instance := world[root].instance_offset_by_gate[g.logical_gate_index];
             data := world.storage(instance, Tc.Builtin.LevelGateData);
@@ -2875,6 +2891,7 @@ fn on_event(state: *State, sapp: *Sapp.Self, event: *Sapp.Event) void = {
                 state.left_mouse_down = false;
             }
         }
+        // TODO: but if it ends up not being a valid thing to load, put it back to a sane state
         fn CLIPBOARD_PASTED() => if state.loader.progress != .Loading && event.pasted.contains("CIRCUIT v1") {
             state.autosave();
             state.looking_at_examples = true;
@@ -2907,18 +2924,27 @@ fn check_movement(state: *State) void = if state.pan_keys_pressed != 0 && !state
     };
 };
 
+fn clear_for_load(state: *State) void = {
+    state.ensure_holding_nothing();
+    state.close_info_box();
+    state.end_level();
+    state.stash_undo();
+    state.tree&.clear();
+    state.keyboard_data = .None;
+    state.dirty = true;
+    state.load_time = 0;
+    state.compile_time = 0;
+    state.prepare_async();
+}
+
 // TODO: maybe requested_root_index should just be in circuit.txt
 fn load_path_async(state: *State, path: Str, is_bytes: bool) void = 
     load_path_async(state, path, is_bytes, .None);
 fn load_path_async(state: *State, path: Str, is_bytes: bool, requested_root_index: ?i64) void = {
     #use("@/lib/sys/fs.fr");
-    state.ensure_holding_nothing();
-    state.end_level();
-    state.stash_undo();
-    
+    state.clear_for_load();
     state.circuit = empty();
     state.tree_ready = false;
-    state.tree&.clear();
     state.circuit_arena&.reset_retaining_capacity();
     state.edit.enable = false;
     state.current_jitted_source = "";
@@ -2928,7 +2954,6 @@ fn load_path_async(state: *State, path: Str, is_bytes: bool, requested_root_inde
     state.edit.field_names = empty();
     path := path.shallow_copy(a);
     state.warnings = list(a);
-    state.prepare_async();
     state.is_first_load = true;
     state.loader.start_async(Path = (path = path, is_bytes = is_bytes, requested_root_index = requested_root_index));
 }
@@ -3030,16 +3055,11 @@ load_path_worker :: fn(state: *State, in: *LoaderT.I, path: Str, is_bytes: bool,
 }
 
 fn load_circuit_index_async(state: *State, root_index: i64, tc_file_loader_device: []Tc.LoadedFile) void = {
-    state.ensure_holding_nothing();
-    state.end_level();
-    state.stash_undo();
-    state.load_time = 0;
-    state.compile_time = 0;
-    state.tree&.clear();
+    state.clear_for_load();
     forget_already_compiled(state.circuit);
     state.push_tree_node(diagram_circuit = (Some = root_index));
-    state.prepare_async();
     state.keyboard_data = .None;
+    state.dirty = true;
     state.loader.start_async(Index = (root_index = root_index, tc_file_loader_device = tc_file_loader_device, just_reset_arena = false));
 }
 

@@ -3,6 +3,11 @@
 
 - hackily using a text field as a button to open a cc in the editor. 
   at some point im going to need to give up and make a sane ui library for this. 
+- an extra benefit of making a nice api for testing the ui would be if i could let you write macros as a way to configure the controls
+  - more sane to use logical mouse pos as much as possible (storing that once per frame also makes hovering_node slightly cheaper) and it's easier to poke in for the test. 
+  - hard to decide between writing the test as code or as data that could be executed over multiple frames in the real ui so you could "breakpoint" debug a failing test. 
+    the more sane factoring is strict split of ui only producing a stream of actions to apply later, 
+    but if i did that and only tested at that layer im not testing the events->actions part.
 
 ## (Nov 28)
 
