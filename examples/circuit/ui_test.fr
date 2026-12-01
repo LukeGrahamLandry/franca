@@ -1,5 +1,6 @@
-// TODO: at least be able to export frame at every yield. 
-//       better would be to play it in the ui but that's more involved. 
+// this can run either as a stand alone program with a headless app,
+// or embedded in the main gui (currently F2 to start the test, F3 to step). 
+
 // TODO: be able to run just the logic on targets without graphics
 
 main :: fn() void = {
@@ -10,7 +11,7 @@ main :: fn() void = {
     Headless'init_offscreen_att(sg, surface&, 256, 256);
     for tests { f |
         app, state := Headless'init_headless_app2(State, sg, surface.att, 256, 256, a);
-        t: Test = (state = state, app = app); t := t&;
+        t: Test = (state = state, app = app, headless = true); t := t&;
         t.yield();  // init
         
         mark := temp().mark();
@@ -25,9 +26,18 @@ main :: fn() void = {
 
 // TODO: be able to use the helpers from tc/test/Harness and tests/gpu/Test too? 
 //       then could have tests here for multiple layers.
-Test :: @struct {
+Test :: @rec @struct {
     state: *State #use;
-    app: *Sapp.Self;
+    app: *Sapp.Self;  // not valid when headless=false
+    
+    embed: @struct {
+        enable := true;
+        headless: bool;
+        mutex := zeroed(import("@/lib/sys/sync/mutex.fr").Mutex);
+        yield_count: u32 = 0;
+        done := false;
+        thread := zeroed(*Thread);
+    } #use;
 };
 
 Headless :: import("@/tests/gpu.fr")'local_scope;
@@ -36,17 +46,65 @@ driver :: fn(vtable: *ImportVTable) void = Easy'build_for_graphics2(vtable, @sou
 #use("@/examples/circuit/gui.fr");
 #use("@/examples/circuit/editor.fr");
 #use("@/examples/circuit/eval.fr");
+#use("@/lib/sys/threads.fr");
 Tc :: import("@/examples/circuit/tc/load.fr");
+Futex :: import("@/lib/sys/sync/futex.fr");
+
+fn main_init_test(state: *State) void = {
+    t := state.test_runner&;
+    @if(t.enable) return();
+    state.looking_at_examples = true;
+    t[] = (state = state, app = zeroed(*Sapp.Self), headless = false);
+    t.mutex&.lock();
+    t.thread = start_thread_data(Test, t) { t |
+        t.mutex&.lock();
+        for tests { f |
+            mark := temp().mark();
+            t.do_menu("Level Map");
+            f(t);
+            temp().reset(mark);
+            t.hack_force_logical_mouse_pos_for_test&.take();
+        };
+        t.done = true;
+        t.yield_thread();
+    };
+}
+
+// TODO: while paused, mouse is still locked to hack_force_logical_mouse_pos_for_test so can't click around. 
+//       should have a key to cancel the test if you want to inspect a specific state. 
+fn main_check_test(state: *State) void = {
+    t := state.test_runner&;
+    @if(!t.enable) return();
+    @debug_assert(!t.headless);
+    if t.done {
+        t.thread.join();
+        t.enable = false;
+        t.dirty = true;
+    } else {
+        t.yield_thread();
+    };
+}
+
+fn yield_thread(t: *Test) void = {
+    @debug_assert(!t.headless);
+    n := u32.atomic_inc(t.yield_count&) + 1;
+    t.mutex&.unlock();
+    Futex'wake(t.yield_count&, 1);
+    if !t.done {
+        Futex'wait_while(t.yield_count&, fn(tmp) => tmp == n);
+        t.mutex&.lock();
+    };
+}
 
 fn yield(t: *Test) void = {
     t.dirty = true;
     n := 0;
     dowhile {
-        if t.app.init_called && !@is(t.loader.progress, .Idle, .Ready) {
+        if t.headless && t.app.init_called && !@is(t.loader.progress, .Idle, .Ready) {
             usleep(5000);  // TODO: use the futex instead
         };
         mark := temp().mark();
-        t.app.frame();
+        @if(t.headless, t.app.frame(), t.yield_thread());
         temp().reset(mark);
         n += int(t.loader.progress == .Idle);
         @debug_assert_lt(n, 60, "dirty for a long time");
@@ -66,7 +124,9 @@ fn settings(t: *Test, new: Str) void = {
     buf := t.state.edit.text_box.buffers[t.state.edit.active_buffer_index.expect("in menu")];
     buf.clear_text();
     buf.append_string(new);
+    t.yield();
     t.state.close_info_box();
+    t.yield();
 }
 
 fn open_top_level(t: *Test, id: Tc.CustomId) void = {
@@ -190,9 +250,16 @@ fn(t) = {
     
     t.do_menu("Back to Parent");
     t.expect_tree("TestArch>");
+    t.do_menu("Edit Mode"); @assert(!t.edit.enable, "edit");
+    t.do_menu("Step");
+    
+    // enter CC that has no logical component because no roots. don't crash trying to treat it as inlined. 
+    t.click(vec2(10));
+    t.expect_tree("TestArch>AddOne>");
+    t.do_menu("Back to Parent");
+    
+    t.do_menu("Edit Mode"); @assert(t.edit.enable, "edit");
     // TODO: connect pins to arch io and then do a test
     
-    t.do_menu("Edit Mode");
-    t.do_menu("Step");
 },
 );

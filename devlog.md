@@ -1,4 +1,8 @@
 
+## (Dec 1)
+
+- simple way to watch the test run is give it state of real ui and alternate which thread runs
+
 ## (Nov 30)
 
 - hackily using a text field as a button to open a cc in the editor. 
