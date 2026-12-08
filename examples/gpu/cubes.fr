@@ -140,8 +140,15 @@ fn set_source(state: *State, s: Str) void = {
     state.source&.push_all(s, general_allocator());
     @if(FEAT_CIRC) if state.lang == .Circuit && state.apps.children.len > 0 /*wait for on_init*/{
         editor := state.get_circuit();
-        if editor.loader.progress == .Idle {
-            editor.load_path_async(s, true);
+        // TODO: bad to miss one. but also dont want back and forth with double compile. 
+        //       there's no need to edit the circuit text manually (other than pasting one in i guess). 
+        //       hanging like this is very bad tho. 
+        while => editor.loader.progress == .Loading {
+            usleep(500);
+        };
+        editor.load_path_async(s, true);
+        while => editor.loader.progress == .Loading {
+            usleep(500);
         };
     };
 }
@@ -343,6 +350,7 @@ fn draw_ui(state: *State, w: f32, h: f32) void #use(Ui.Nuklear) = {
         if new != state.lang {
             run_pressed = state.auto_run;
             @run @assert_eq(initial_program.len(), Language.enum_count(), "initial_program.len");
+            // if they didn't modify the program of the old language, switch to the default of the new one. otherwise don't delete something they wrote even tho it wont work anymore.
             if state.source.items() == initial_program[state.lang.ordinal()] {
                 state.set_source(initial_program[new.ordinal()]);
                 run_pressed = true;
@@ -915,6 +923,8 @@ fn update_circuit(state: *State) void = {
     first := self.children.len == 0;
     if first {
         self.add_app("@/examples/circuit/gui.fr");
+        state.get_circuit()[].edit.current_profile = "cubes";
+        // TODO: maybe don't overwrite with the default. need to decide which side i want to be in charge of saving. 
     };
     update_children(self, self.app, self.sg);
     if first {  // after on_init

@@ -89,6 +89,7 @@ TODO: since you're not allowed to change sgl.texturing_enabled for different ver
   - web: scroll wheel feels backwards to me. am i asking for direction in a way that doesn't listen to the os natural scrolling thing? its also too fast
   - visual feedback for a gate that wasn't conencted to a root so wasn't compiled and so wire values shown in ui (when you hover graphical wire) are always 0. 
   - fix compile in web playground (lang=aot works tho)
+    (clearly i should find a way to run the actual web thing in ci not just the wasm if that's going to be the first experience of most people who find my language)
   - show gate def lines for io
   - test that don't crash if try to load a circuit with circular dependency in CCs (seperately from that the editor doesn't let you create one)
   - test: ram 256 bytes. load port 32 bit with address 255. so the data.rest(address.umod(data.len)) is too small
@@ -99,6 +100,7 @@ TODO: since you're not allowed to change sgl.texturing_enabled for different ver
     in tc it doesn't matter because you never see the official node, the shape is make from other gates.
   - would be cool to open gate by zooming in really far and pop by zooming out. 
     even better if i render a preview so it looks like its actually part of your circuit but that's more involved. 
+  - cute to sort .visual. prdictable branches make the world go round
 ```
 // TODO: bundle the source files the jit needs so binary is self contained
 // TODO: for paste/dragndrop: choose (replace all, replace one, add new, view without saving).
@@ -115,6 +117,7 @@ TODO: since you're not allowed to change sgl.texturing_enabled for different ver
 // TODO: visual feedback when trying to place a gate in a bad place 
 ```
 
+- at least put (life in life) example in the lang=aot web demo that my site links to
 - its implied that `S :: @struct(f :: fn(s: Str) void = ()); S'f"foo"` would work because "foo".S'f() works
 - make types_size_guess growable. need to cope with not reallocating under the cache pointers tho
 - web: include examples for stackie and life

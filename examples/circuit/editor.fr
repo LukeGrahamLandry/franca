@@ -404,8 +404,9 @@ fn apply_menu_action(state: *State, i: i64) void = {
             };
             fn LevelMap() => {
                 if state.looking_at_examples&.take() {
-                    sync_local_storage_if_web(circuit_save_path, true, 4096);
-                    state.load_path_async(circuit_save_path, false);
+                    s := state.circuit_save_path();
+                    sync_local_storage_if_web(s, true, 4096);
+                    state.load_path_async(s, false);
                 } else { 
                 // TODO: track which circuit you clicked a level gate in to get here so can have multiple and go back to the right one
                 if state.circuit.index_of(fn(it) => it.is_level_map) { i |
@@ -515,6 +516,9 @@ do_settings_raw :: fn(state: *State, out: *List(u8), read: bool) void = {
         if !state.edit.enable {
             @fmt(out, "jump_to_tick=# number\n");  
         };
+        if state.loader.progress != .Loading {
+            @fmt(out, "profile=%\n", state.edit.current_profile);
+        };
         };
         @fmt(out, "\n# simulator settings\n");  // :magic
         walk_state_settings_fields state { name, p |
@@ -530,7 +534,7 @@ do_settings_raw :: fn(state: *State, out: *List(u8), read: bool) void = {
         @fmt(out, "\n");
         @if(state.last_auto_save_time != 0) @fmt(out, "# circuits saved % ago\n", format_seconds((realtime_ns() - state.last_auto_save_time) / NS_PER_S));
         @fmt(out, "# current_level=%\n", state.level.title);
-        @fmt(out, "# circuit_save_path=%\n# progress_save_path=%\n", circuit_save_path, progress_save_path);
+        @fmt(out, "# circuit_save_path=%\n# progress_save_path=%\n", state.circuit_save_path(), state.progress_save_path());
     } else {
         state.dirty = true;
         lines := out.items().split("\n", temp());
@@ -554,9 +558,15 @@ do_settings_raw :: fn(state: *State, out: *List(u8), read: bool) void = {
             WRITE(name, p);
         };
         
+        new := state.edit.current_profile;
+        WRITE("profile", new&);
+        if new != state.edit.current_profile { 
+            state.edit.new_profile_to_load = (Some = new.shallow_copy(general_allocator()));  // :leak
+        };
+        
         WRITE :: fn(name, p) #duplicated => {
             for lines { it | 
-                if it&.pop_prefix(name) && it&.pop_prefix("=") && it.len != 0 {
+                if it&.pop_prefix(name) && it&.pop_prefix("=") { // && it.len != 0 {
                     @inline_switch(@type p[]) {
                         @case(f32) => {
                             @if_let(Tc'Asm'constant_eval_expression(it)) fn Ok(value) => {
@@ -718,8 +728,9 @@ fn trash_top_circuit(state: *State, name: Str) void = {
         c&.ordered_remove(i);
         c.items()
     };
-    state.autosave();
-    state.load_path_async(circuit_save_path, false);
+    
+    out := state.write_save(.None, false, true);  // even if autosave disabled
+    state.load_path_async(out, true);
 }
 
 fn allow_delete(state: *State) bool =
@@ -929,8 +940,33 @@ fn write_save(state: *State, i: ?i64, spec: bool, allow_binary: bool) []u8 = {
     out.items()
 }
 
-circuit_save_path :: "target/circuit.txt";
-progress_save_path :: "target/circuitprogress.data";
+fn set_profile(state: *State, new: Str) void = {
+    state.autosave();
+    state.save_progress();
+    state.last_auto_save_time = 0;
+    state.edit.current_profile = new;
+    state.load_progress();
+    state.load_path_async(state.circuit_save_path(), false);
+}
+
+fn load_progress(state: *State) void = {
+    s := state.progress_save_path();
+    sync_local_storage_if_web(s, true, 1024);
+    if read_entire_file(temp(), s) { in |
+        @if_let(Save'read_progress(in, state.levels&)) fn Ok(settings) => {
+            do_settings_raw(state, @ref assume_owned(settings, panicking_allocator), false); 
+            return();
+        };
+    };
+    each state.levels { it |
+        it.completed = false;
+    };
+}
+
+// TODO: ui (text box) that shows list of all profiles and play time in each
+fn circuit_save_path(state: *State) Str = @tfmt("target/circuit%.txt", state.edit.current_profile);
+fn progress_save_path(state: *State) Str = @tfmt("target/circuitprogress%.data", state.edit.current_profile);
+
 fn save_progress(state: *State) void = {
     settings := {
         out := @ref u8.list(temp());
@@ -947,14 +983,14 @@ fn save_progress(state: *State) void = {
     };
     out := @ref u8.list(temp());
     Save'write_progress(out, state.levels.items(), settings);
-    state.save_gracefully(progress_save_path, out.items());
+    state.save_gracefully(state.progress_save_path(), out.items());
 }
 
 fn autosave(state: *State) void = {
     @if(state.looking_at_examples || state.loader.progress == .Loading) return();
     state.stash_undo();
     out := state.write_save(.None, true, query_current_arch() != .wasm32);
-    state.save_gracefully(circuit_save_path, out);
+    state.save_gracefully(state.circuit_save_path(), out);
     state.unstash_undo();
     state.last_auto_save_time = realtime_ns();
 }

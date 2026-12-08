@@ -316,7 +316,7 @@ fn on_render(state: *State, sapp: *Sapp.Self, sg: *Sg.Self) void = {
     if progress == .Loading {
         in := state.loader.in.unwrap();
         name := @match(in) {  // TODO: this is a race. can tear
-            fn Path(it) => it.path;
+            fn Path(it) => @if(it.is_bytes, @tfmt("[% bytes]", it.path.len), it.path);
             fn Index(it) => state.circuit[it.root_index].name;
         };
         t := timestamp() - state.loader.start_time;
@@ -421,7 +421,8 @@ fn on_render(state: *State, sapp: *Sapp.Self, sg: *Sg.Self) void = {
         self.gate_selection();
         generated := state.current_diagram().is_some() && state.current_diagram().unwrap()[].is_synthetic_level_map;
         if state.looking_at_examples || generated {
-            self.put_text(@tfmt("CHANGES MADE TO % WILL NOT BE SAVED", @if(generated, "BUILTIN LEVEL MAP", "EXAMPLE CIRCUITS")), self.text_spacing * vec2(0, 2), pack_rgba(255, 0, 0, 255));
+            reason := @if(generated, "BUILTIN LEVEL MAP", "EXAMPLE CIRCUITS");
+            self.put_text(@tfmt("CHANGES MADE TO % WILL NOT BE SAVED", reason), self.text_spacing * vec2(0, 2), pack_rgba(255, 0, 0, 255));
         }
     };
     
@@ -661,6 +662,8 @@ fn on_render(state: *State, sapp: *Sapp.Self, sg: *Sg.Self) void = {
         state.warnings&.clear();
         load_circuit_index_async(state, i, state.world.tc_file_loader_device);
     };
+    
+    if(e.new_profile_to_load&.take(), fn(name) => @if(e.current_profile != name) state.set_profile(name));
     
     sgl.end();
     
@@ -1958,12 +1961,14 @@ EditState :: @struct {
     current_undo_state_id := 0;
     arena_gc_threshold_kb := 512*1024;
     circuit: *[]Tc.Circuit;
+    current_profile: Str;
     } #use;
     active_buffer_index: ?i64 = .None;
     field_names: []Str = empty();
     show_info_box: ?i64 = .None;
     info_box_is_settings := false;
     delete_name: ?Str = .None;
+    new_profile_to_load: ?Str = .None;
 };
 
 fn update_edit(self: *Draw, c: *Tc.Circuit, circuits: []Tc.Circuit) void = {
@@ -2492,7 +2497,12 @@ fn on_init(state: *State, sapp: *Sapp.Self, sg: *Sg.Self) void = {
     state.keyboard_data = .None;
     state.prev_emphasized_wire = .None;
     state.circuit_arena = init(general_allocator(), 1.shift_left(16));
-    state.edit = (circuit_arena = state.circuit_arena&.borrow(), text_box = state.edit.text_box, circuit = state.circuit&);
+    state.edit = (
+        circuit_arena = state.circuit_arena&.borrow(), 
+        text_box = state.edit.text_box, 
+        circuit = state.circuit&,
+        current_profile = state.edit.current_profile,  // allow embeder to set to something else (cubes,ui_test). otherwise it starts zeroed ("")
+    );
     sapp.desc.enable_clipboard = true;
     sapp.desc.enable_dragndrop = true;
     a := general_allocator();
@@ -2517,12 +2527,7 @@ fn on_init(state: *State, sapp: *Sapp.Self, sg: *Sg.Self) void = {
         state.levels&.push(level = it);
     };
     state.level = state.levels[state.level_index].level;
-    sync_local_storage_if_web(progress_save_path, true, 1024);
-    if read_entire_file(temp(), progress_save_path) { in |
-        @if_let(Save'read_progress(in, state.levels&)) fn Ok(settings) => {
-            do_settings_raw(state, @ref assume_owned(settings, panicking_allocator), false); 
-        };
-    };
+    state.load_progress();
     
     state.halt_message = list(a);
     state.key_buffer = init(a, 64);
@@ -2535,6 +2540,7 @@ fn on_init(state: *State, sapp: *Sapp.Self, sg: *Sg.Self) void = {
     state.prev_timestamp_ns = realtime_ns();
     
     state.looking_at_examples = true;
+    @if(state.edit.current_profile != "")  // no cli if embedded in another program
     for cli_args() { path |
         path := path.str();
         if path.ends_with("circuit.data") || path.ends_with(".txt") {
@@ -2550,8 +2556,9 @@ fn on_init(state: *State, sapp: *Sapp.Self, sg: *Sg.Self) void = {
     if state.loader.progress == .Idle {
         state.looking_at_examples = false;
         // TODO: no warning if the file doesn't exist yet or doesnt have any circuits in it
-        sync_local_storage_if_web(circuit_save_path, true, 4096);
-        state.load_path_async(circuit_save_path, false);
+        s := state.circuit_save_path();
+        sync_local_storage_if_web(s, true, 4096);
+        state.load_path_async(s, false);
     };
 }
 
@@ -3050,11 +3057,13 @@ load_path_worker :: fn(state: *State, in: *LoaderT.I, path: Str, is_bytes: bool,
     //@eprintln("found % circuit diagrams in %ms; %mb;", circuits.len, timestamp() - start, state.circuit_arena&.current_used_size()/1024/1024);
     state.circuit = circuits;
     if circuits.len == 0 || root_index == -1 {
-        state.circuit = empty();
         @fmtln(state.warnings&, "failed to load [%]", path);
-        return(.Err);
+        state.new_circuit();
+        root_index = 0;
+        println("load empty");
+    } else {
+        state.push_tree_node(diagram_circuit = (Some = root_index));
     };
-    state.push_tree_node(diagram_circuit = (Some = root_index));
     state.tree_ready = true;
     // TODO: dont bother recompiling yet if in edit mode
     in[] = (Index = (root_index = root_index, tc_file_loader_device = tc_file_loader_device, just_reset_arena = true));
