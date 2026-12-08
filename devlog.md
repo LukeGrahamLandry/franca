@@ -1,7 +1,38 @@
 
+## (Dec 7)
+
+- aoc 7#2. X is never on the left. can do backwards if know everything on the right. 
+  ah there are also aliases where left and one right is shared so the other right is same as in another rule. 
+  still no, sad. do i really have to turn the whole thing into a matrix and paste it into wolframalpha? that seems so out of place compared to the rest. 
+
+## (Dec 6)
+
+- aoc: 6#1. idk if theres a magic graph theory way of doing this but i feel like i can do it physically. 
+  corners only 2 neighbors. spread them out and have the other nodes pulled towards them like gravity.
+  thats convoluted, find shortest path to each corner and then the ones that's equidistant from all is the middle.
+
+## (Dec 4)
+
+- aoc: 3#2 was error prone. 
+  4#1 adding ops one at a time and checking every possible takes 2s but works. 
+  4#2 too slow. can i step all the slots that will be affected when adding an op so not redoing checks? 
+  need to do one length at a time so know how far to step. dont even need to produce the list of ops anymore.
+
+## (Dec 2)
+
+- i started making another text ui for multiple profiles and adding time/name to progress file so you can sanely switch between them. 
+  this is silly, i shouldn't be getting paralized adding a bunch of convoluted code when all i need right now is to 
+  add a suffix to the save path so tests can be a seperate universe. can worry about making it playable when someone actually wants to play it. 
+
+> typing the word "circuit" after every date is getting silly if im going to be obsessed with this project for so long
+- did aoc (today and yesterday). we'll see if i get annoyed by spending time on one off puzzles again. hopefully it will help me get out of a rut
+
 ## (Dec 1)
 
 - simple way to watch the test run is give it state of real ui and alternate which thread runs
+  - hey, already found a crash by clicking around at the end. 
+- dont want to leak new circuits in save file to run tests. keep list of ids and clear at the end / between tests?
+  less convoluted is just be very careful to turn off autosave but will want to test that too, so multiple save profiles?
 
 ## (Nov 30)
 

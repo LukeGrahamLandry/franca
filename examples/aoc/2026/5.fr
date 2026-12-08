@@ -1,0 +1,78 @@
+main :: fn() void = {
+    s := import("@/lib/sys/fs.fr")'read_file_from_last_arg();
+
+    ops := @ref Op.list(temp());
+    while => s&.pop_prefix("[") {
+        op := ops.push_uninit();
+        op.tag_ptr()[] =@if_else {
+            @if(s&.pop_prefix("bksp")) => .Bksp;
+            @if(s&.pop_prefix("oct")) => .Oct;
+            @if(s&.pop_prefix("*")) => .Mul;
+            @if(s&.pop_prefix("/")) => .Div;
+            @else => .Push;
+        };
+        a, r0 := convert_number(s, 10, dec_digit);
+        s = r0;
+        op.Push = a;
+        if s&.pop_prefix("->") {
+            b, r1 := convert_number(s, 10, dec_digit);
+            s = r1;
+            op[] = (Swap = (a, b));
+        };
+        s&.pop_prefix("]");
+        s&.pop_prefix(" ");
+    };
+    
+    seen := temp().alloc_zeroed(i64, 10000);
+    iter(ops.items(), seen, 0, 0);
+    
+    one, two := (0, 0);
+    enumerate seen { i, ok |
+        if ok[] != 0 {
+            one += @if(ok[] <= 4, i, 0);
+            two += i;
+        };
+    };
+    println(one);
+    println(two);
+}
+
+Op :: @tagged(Push: i64, Mul: i64, Div: i64, Swap: Ty(i64, i64), Oct, Bksp);
+iter :: fn(ops: []Op, seen: []i64, i: i64, value: i64) void = {
+    if seen[value] != 0 {
+        // below 3, need to expolore shortest route to get as far as possible in 3.
+        @if(i+1 >= seen[value] || i > 3) return();
+    };
+    seen[value] = i+1;
+    
+    start := value;
+    for ops { next |
+        value := value;
+        value := @match(next) {
+            fn Push(n) => value*10 + n;
+            fn Mul(n) => value*n;
+            fn Div(n) => value/n;
+            // value=0 still gets replaced if old=0
+            fn Swap(old, new) => digits(value, 10, fn(b) => @if(b == old, new, b));
+            fn Oct() => digits(value, 8, fn(b) => b);
+            fn Bksp() => value / 10;
+        };
+        if value > 9999 {
+            value = start;
+        };
+        iter(ops, seen, i+1, value);
+    };
+}
+
+digits :: fn(value: i64, base: i64, $f: @Fn(b: i64) i64) i64 = {
+    n := 0;
+    shift := 1;
+    dowhile {
+        a, b := value.div_mod(base);
+        n += f(b) * shift;
+        shift *= 10;
+        value = a;
+        value > 0
+    };
+    n
+}

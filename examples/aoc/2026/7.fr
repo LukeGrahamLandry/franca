@@ -1,0 +1,162 @@
+
+Rule :: @tagged(Pos: Vec2, Mid: Ty(i64, i64), Add: Ty(i64, Vec2));
+main :: fn() void = {
+    s := import("@/lib/sys/fs.fr")'read_file_from_last_arg();
+    s2 := @ref u8.list(s.len, temp());
+    s := s.split("\n", temp()).items();
+    
+    names: HashMap(Str, i64) = init(temp());
+    rules := @ref list(Ty(i64, Rule), s.len, temp());
+    strings := @ref Str.list(temp());
+    for s { s |
+        get_name :: fn(s) => names&.get_or_insert(s, => { strings.push(s); names.raw.len_including_tombstones })[];
+        c := s&.pop_name().get_name();
+        if s&.pop_prefix(" is at ") {
+            push(rules, (c, (Pos = s&.pop_vec())));
+        } else {
+            if s&.pop_prefix(" is between ") {
+                a := s&.pop_name().get_name();
+                s&.pop_prefix(" and ");
+                b := s&.pop_name().get_name();
+                push(rules, (c, (Mid = (a, b))));
+            } else {
+                _ := s&.pop_prefix(" is ");
+                d := s&.pop_vec();
+                _ := s&.pop_prefix(" from ");
+                a := s&.pop_name().get_name();
+                push(rules, (c, (Add = (a, d))));
+            };
+        };
+    };
+    
+    map := temp().alloc_init(i64, names.raw.len_including_tombstones, fn(i) => i);
+    M :: fn(c) => { while => map[c] != c {| c = map[c]; }; c };
+    dowhile {
+        changed := false;
+        for rules { c, it |
+            @match(it) {
+                fn Mid(a, b) => {
+                    for rules { c1, it1 |
+                        @if_let(it1) fn Mid(a1, b1) => {
+                            if M(c) != M(c1) {
+                                if ((M(a1) == M(a) && M(b1) == M(b)) || (M(a1) == M(b) && M(b1) == M(a))) {
+                                    map[M(c)] = M(c1);
+                                    changed = true;
+                                };
+                            };
+                            
+                            if M(c) == M(c1) && M(a1) == M(b) {
+                                if M(a) != M(b1) {
+                                    map[M(a)] = M(b1);
+                                    changed = true;
+                                };
+                            };
+                            
+                            if M(c) == M(c1) && M(a) == M(b1) {
+                                if M(a1) != M(b) {
+                                    map[M(b)] = M(a1);
+                                    changed = true;
+                                };
+                            };
+                        }
+                    };
+                }
+                @default => ();
+            };
+        };
+        changed
+    };
+    each rules { it |
+        it._0 = M(it._0);
+        @match(it._1&) {
+            fn Pos() => ();
+            fn Mid(it) => { it._0 = M(it._0); it._1 = M(it._1); }
+            fn Add(it) => { it._0 = M(it._0); }
+        }
+        
+        //c := strings[it._0];
+        //@match(it._1&) {
+        //    fn Pos(p) => @println("% is at %,%", c, p.x, p.y);
+        //    fn Mid(it) => @println("% is between % and %", c, strings[it._0], strings[it._1]);
+        //    fn Add(it) => @println("% is %,% from %", c, it._1.x, it._1.y, strings[it._0]);
+        //};
+    };
+    
+    places := temp().alloc_init(?Vec2, names.raw.len_including_tombstones, fn(_) => .None);
+    dowhile {
+        n := count(places);
+        for rules { c, it |
+            @match(it) {
+                fn Pos(pos) => { places[c] = (Some = pos); }
+                fn Mid(a, b) => {
+                    if places[c] { cc |
+                        @if(places[b].is_none()) if places[a] { aa | 
+                            places[b] = (Some = cc*2 - aa);
+                        };
+                        @if(places[a].is_none()) if places[b] { bb | 
+                            places[a] = (Some = cc*2 - bb);
+                        };
+                    } else {
+                        if places[a] { aa |
+                            if places[b] { bb |
+                                places[c] = (Some = (aa + bb) / 2)
+                            };
+                        };
+                    };
+                }
+                fn Add(a, d) => {
+                    if places[a] { aa |
+                        places[c] = (Some = aa + d);
+                    } else {
+                        if places[c] { cc |
+                            places[a] = (Some = cc - d);
+                        };
+                    }
+                }
+            }
+        };
+        n != count(places)
+    };
+    
+    range(0, strings.len) { i |
+        @if(M(i) == i) if places[i] { it |
+            //@println("% %,%", strings[i], it.x, it.y);
+        };
+    };
+    
+    it := places[M(names&.get("SHOVEL").unwrap())].unwrap();
+    @println("%,%", it.x, it.y);
+    //it := places[M(names&.get("X").unwrap())].unwrap();
+    //@println("%,%", it.x, it.y);
+}
+
+pop_name :: fn(s: *Str) Str = {
+    i := 0;
+    while => i < s.len && s[i] >= "A".ascii() && s[i] <= "Z".ascii() {
+        i += 1;
+    };
+    name := s[].slice(0, i);
+    s[] = s[].rest(i);
+    name
+}
+
+pop_vec :: fn(s: *Str) Vec2 = {
+    _ := s.pop_prefix("+");
+    x, s0 := parse_float(s[]);
+    _ := s0&.pop_prefix(",");
+    _ := s0&.pop_prefix("+");
+    y, s1 := parse_float(s0);
+    s[] = s1;
+    vec2(x.cast(), y.cast())
+}
+
+count :: fn(it: []?Vec2) i64 = {
+    n := 0;
+    each it { it |
+        n += it.is_some().int();
+    };
+    n
+}
+
+#use("@/graphics/vec.fr");
+#use("@/lib/collections/map.fr");
