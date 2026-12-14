@@ -54,15 +54,15 @@ main :: fn() void = {
         //    println("");
         //};
         one *= total_steps;
-        //steps := solve3(robots.items(), goals.items(), s, distances);
-        //@assert_ne(steps, MAX_i64);
-        //@println("- %", steps);
-        //two *= steps;
+        steps := solve3(robots.items(), goals.items(), s, distances);
+        @assert_ne(steps, MAX_i64, "a billion steps");
+        @println("- %", steps);
+        two *= steps;
     };
 
     println(one);
-    return();
-
+    println(two);
+    
     solve :: fn(seen: *DynamicBitSet, s: [][]u8, x: i64, y: i64, length: i64, goal: *Ty(u8, u8), distances: []i64) i64 = {
         i := y*s[0].len+x;
         if s[y][x] == "S".ascii() {
@@ -92,153 +92,264 @@ main :: fn() void = {
         ::AutoEq(Ty(u8, u8));
         ::HashEach([]Ty(u8, u8), TrivialHasher);
         Node :: []Ty(u8, u8);
+        NodeData :: @rec @struct {
+            key: Node;
+            g_score: i64 = infinity;
+            f_score: i64 = infinity;
+            came_from: ?Node = .None;
+            next_open: ?*NodeData = .None;
+            prev_open: ?*NodeData = .None;
+            is_goal := false;
+            length := 0;
+            visits := 0;
+            neighbors: []?*NodeData = empty();
+            cached_neighbors := false;
+        };
     
         // estimate of total weight on path to goal 
         h :: fn(node) => {
             n := 0;
             enumerate node { i, it |
-                //n = max(n, distances[it._1*s[0].len+it._0]);
+                // TODO: i dont understand why it doesn't work if i make it sum and make d=>neighbor.len instead of 1. 
+                //       that should still be an underestimate. 
+                n = max(n, distances[it._1.zext()*s[0].len+it._0.zext()]);
                 // but n will be larger if they get to move in the same way
-                n += distances[it._1.zext()*s[0].len+it._0.zext()];
-                //n += abs(it._0 - goals[i]._0) + abs(it._1 - goals[i]._1);
+                //n += distances[it._1.zext()*s[0].len+it._0.zext()];
+                //n += abs(it._0.zext() - goals[i]._0.zext()) + abs(it._1.zext() - goals[i]._1.zext());
             };
-
-            n // /node.len
+            n // / node.len
         };
         // exact weight for this one edge
-        d :: fn(_current, neighbor) => neighbor.len; // 1;
-        Get :: fn(map, key) => map.get(key) || infinity;
-        infinity := 100000000;
+        d :: fn(_current, neighbor) => 1; // neighbor.len; // 1;
+        infinity :: 100000000;
 
         start := robots;
         
-        open_set: PriorityQueue(Node) = init(temp());
-        open_set&.insert(start, h(start));
+        info: HashMap(Node, *NodeData) = init(temp());
+        Get :: fn(info: *HashMap(Node, *NodeData), key: Node) *NodeData = info.get_or_insert(key, => temp().boxed(NodeData, (key = key)))[];
         
-        came_from: HashMap(Node, Node) = init(temp());
-    
-        g_score: HashMap(Node, i64) = init(temp());
-        g_score&.insert(start, 0);
-    
-        pool := Node.list(temp());
+        first := info&.Get(start);
+        first.g_score = 0;
 
-        while => open_set&.pop_min() { current |
-            if current == goals {
-                length := 0;
-                while => came_from&.get(current) { next |
-                    @assert_le(h(current), length*current.len);
-                    current = next;
-                    length += 1;
-                };
-                return length;
-            };
+        open_set: ?*NodeData = (Some = first);
+        open_set_root: ?*NodeData = (Some = first);
+        first.f_score = h(start);
+
+        info&.Get(goals)[].is_goal = true;
     
-            for directions { dx, dy |
-                continue :: local_return;
-                neighbor := pool&.pop() || temp().alloc_uninit(Ty(u8, u8), current.len);
-                neighbor.copy_from(current);
-                enumerate neighbor { i, it |
-                    x, y := (it._0.zext()+dx, it._1.zext()+dy);
-                    bounds := x >= 0 && x < s[0].len && y >= 0 && y < s.len;
-                    blocked := !bounds || s[y][x] == "#".ascii();
-                    if blocked {
-                        x -= dx; y -= dy;
+        while => open_set { current_data |
+            open_set = current_data.prev_open&.take();
+            if open_set { prev |
+                prev.next_open = .None;
+            } else {
+                open_set_root = .None;
+            };
+            @assert(current_data.next_open.is_none() && current_data.prev_open.is_none(), "what??");
+            current := current_data.key;
+        
+            if current_data.is_goal {
+                //length := 0;
+                //while => current_data.came_from { next |
+                //    @assert_le(h(current), length*current.len);
+                //    current = next;
+                //    current_data = info&.Get(current);
+                //    length += 1;
+                //};
+                //return length;
+
+                //each info& { _, it |
+                //    println(it.visits);
+                //};
+                //
+                return current_data.length;
+            };
+
+            cache_neighbors :: fn(info: *HashMap(Node, *NodeData), current_data: *NodeData, s: [][]u8) void = {
+                neighbors := @if(current_data.neighbors.len != 0, current_data.neighbors, temp().alloc_init(?*NodeData, 4, fn(_) => .None));
+                current := current_data.key;
+                enumerate directions { d, dir |
+                    continue :: local_return;
+                    @if(neighbors[d].is_some()) continue();
+                    dx, dy := dir[];
+                    neighbor := current.shallow_copy(temp());
+                    blocked_count := 0;
+                    enumerate neighbor { i, it |
+                        x, y := (it._0.zext()+dx, it._1.zext()+dy);
+                        bounds := x >= 0 && x < s[0].len && y >= 0 && y < s.len;
+                        blocked := !bounds || s[y][x] == "#".ascii();
+                        if blocked {
+                            x -= dx; y -= dy;
+                            blocked_count += 1;
+                        };
+                        @assert(x.ult(256) && y.ult(256), "truncation");
+                        it[] = (x.trunc(), y.trunc());
                     };
-                    it[] = (x.trunc(), y.trunc());
+                    if blocked_count != neighbor.len {
+                        if neighbors[d] { old |
+                            @assert(old.key == neighbor, "wrong cached neighbor");
+                            continue();
+                        };
+                        
+                        neighbor := info.Get(neighbor);
+                        neighbors[d] = (Some = neighbor);
+
+                        // can't always cache like this because going backwards wont always work because of walls
+                        if blocked_count == 0 {
+                            if neighbor.neighbors.len == 0 {
+                                neighbor.neighbors = temp().alloc_init(?*NodeData, 4, fn(_) => .None);
+                            };
+                            @assert(neighbor.neighbors[3-d].is_none() || identical(neighbor.neighbors[3-d].Some, current_data), "wrong other direction");
+                            neighbor.neighbors[3-d] = (Some = current_data);
+                        }
+                    };
                 };
-                @if(current == neighbor) continue(pool&.push(neighbor));
-                current_score := g_score&.Get(current);
-                neighbor_score := g_score&.Get(neighbor);
+                current_data.neighbors = neighbors;
+                current_data.cached_neighbors = true;
+            }
+
+            if !current_data.cached_neighbors {
+                cache_neighbors(info&, current_data, s);
+            };
+            for current_data.neighbors { neighbor_data |
+                continue :: local_return;
+                neighbor_data := neighbor_data || continue();
+                neighbor := neighbor_data.key;
+                neighbor_data.visits += 1;
+                
+                neighbor_score := neighbor_data.g_score;
+                current_score := current_data.g_score;
                 tentative_g_score := current_score + d(current, neighbor);
                 if tentative_g_score < neighbor_score {
-                    came_from&.insert(neighbor, current);
-                    g_score&.insert(neighbor, tentative_g_score);
-                    open_set&.insert(neighbor, tentative_g_score + h(neighbor));
-                };
-            };
-        };
-        MAX_i64
-    };
+                    neighbor_data.came_from = (Some = current);
+                    neighbor_data.g_score = tentative_g_score;
+                    neighbor_data.f_score = tentative_g_score + h(neighbor);
+                    neighbor_data.length = current_data.length + 1;
 
+                    a, b := insert_node(open_set, open_set_root, neighbor_data);
+                    open_set = a;
+                    open_set_root = b;
+
+                    DEBUG :: false;
+                    insert_node :: fn(open_set: ?*NodeData, open_set_root: ?*NodeData, neighbor_data: *NodeData) Ty(?*NodeData, ?*NodeData) = {
+                        ::ptr_utils(NodeData);
+                        // remove it if its already in open_set
+                        if neighbor_data.prev_open { prev |
+                            @assert(identical(prev.next_open.Some, neighbor_data), "prev wrong");
+                            prev.next_open = neighbor_data.next_open;
+                        }
+                        if neighbor_data.next_open { next |
+                            @assert(identical(next.prev_open.Some, neighbor_data), "next wrong");
+                            next.prev_open = neighbor_data.prev_open;
+                        };
+                        neighbor_data.prev_open = .None;
+                        neighbor_data.next_open = .None;
+                        if open_set { next |
+                            if identical(next, neighbor_data) {
+                                open_set = .None;
+                            };
+                        };
+                        if open_set_root { next |
+                            if identical(next, neighbor_data) {
+                                open_set_root = .None;
+                            };
+                        };
+
+                        if DEBUG {
+                            p := open_set&;
+                            while => p.is_some() {
+                                slot := p.Some;
+                                @if(slot.next_open.is_some()) @assert(identical(slot.next_open.Some.prev_open.Some, slot), "bad links");
+                                @if(slot.next_open.is_some()) @assert(slot.next_open.Some.f_score <= slot.f_score, "A");
+                                @assert(!identical(slot, neighbor_data), "not removed");
+                                p = slot.prev_open&;
+                                @assert(slot.f_score < infinity);
+                            };
+                        };
+                        
+                        // add to open_set (sorted by f_score)
+
+                        if false {
+                            // TODO: this is wrong answers infinitely fast
+                        
+                            p := open_set_root&;
+                            foo: ?*NodeData = .None;
+                            last := foo&;
+                            while => p.is(.Some) && p.Some.f_score > neighbor_data.f_score {
+                                last = p;
+                                p = p.Some.next_open&;
+                            };
+        
+                            neighbor_data.next_open = p[];
+                            if p { slot |
+                                neighbor_data.prev_open = slot.prev_open;
+                                slot.prev_open = (Some = neighbor_data);
+                                if neighbor_data.prev_open { prev |
+                                    prev.next_open = (Some = neighbor_data);
+                                };
+                            };
+                            p[] = (Some = neighbor_data);
+                            if last { last |
+                                last.next_open = (Some = neighbor_data);
+                                neighbor_data.prev_open = (Some = last[]);
+                            };
+                        } else {
+                            p := open_set&;
+                            foo: ?*NodeData = .None;
+                            last := foo&;
+                            while => p.is(.Some) && p.Some.f_score < neighbor_data.f_score {
+                                last = p;
+                                p = p.Some.prev_open&;
+                            };
+        
+                            neighbor_data.prev_open = p[];
+                            if p { slot |
+                                neighbor_data.next_open = slot.next_open;
+                                slot.next_open = (Some = neighbor_data);
+                            };
+                            p[] = (Some = neighbor_data);
+                            if last { last |
+                                last.prev_open = (Some = neighbor_data);
+                                neighbor_data.next_open = (Some = last[]);
+                            };
+                        }
     
-    solve2 :: fn(robots: []Ty(i64, i64), goals: []Ty(i64, i64), s: [][]u8, length: i64, prev_dir: i64, distances: []i64) i64 = {
-        done := true;
-        for robots { x, y |
-            done = done && s[y][x] == "S".ascii();
-        };
-        @if(done) return(length);
-        @if(length > 34) return(MAX_i64);
-        
-        can_move_mask := 0;
-        estimate: Array(i64, 4) = (0,0,0,0);
-        range(0, 4) { d |
-            enumerate robots { i, it |
-                dx, dy := directions[d];
-                x, y := (it._0+dx, it._1+dy);
-                bounds := x >= 0 && x < s[0].len && y >= 0 && y < s.len;
-                blocked := !bounds || s[y][x] == "#".ascii();
-                if blocked {
-                    x -= dx; y -= dy;
-                };
-                @println("d=% (%, %) to (%, %) is %", d, x, y, goals[i]._0, goals[i]._1, distances[y*s[0].len+x]);
-                estimate&[d] += distances[y*s[0].len+x];
-                can_move_mask = can_move_mask.bit_or(int(!blocked).shift_left(i*4+d));
-            };
-        };
-        indices: Array(i64, 4) = (0, 1, 2, 3);
-        Sort'default(i64, indices&.items(), fn(a, b) => estimate&[a[]] <= estimate&[b[]]);
-        @println("% %", estimate&.items(), indices&.items());
-        
-        best := MAX_i64;
-        for indices& { d |
-            continue :: local_return;
-            @if(d == 3 - prev_dir) continue();
-            dx, dy := directions[d];
+                        if neighbor_data.next_open.is_none() {
+                            open_set = (Some = neighbor_data);
+                        };
+                        if neighbor_data.prev_open.is_none() {
+                            open_set_root = (Some = neighbor_data);
+                        };
 
-            all_blocked := true;
-            enumerate robots { i, it |
-                if can_move_mask.bit_and(1.shift_left(i*4+d)) != 0 {
-                    it[] = (it._0+dx, it._1+dy);
-                    all_blocked = false;
-                };
-            };
-
-            if !all_blocked {
-                best = min(best, solve2(robots, goals, s, length + 1, d, distances));
-                enumerate robots { i, it |
-                    if can_move_mask.bit_and(1.shift_left(i*4+d)) != 0 {
-                        it[] = (it._0-dx, it._1-dy);
+                        if DEBUG {
+                            found := list(*NodeData, temp());
+                            count := 0;
+                            p := open_set&;
+                            while => p.is_some() {
+                                slot := p.Some;
+                                @if(slot.prev_open.is_some()) @assert(slot.f_score <= slot.prev_open.Some.f_score, "B");
+                                p = slot.prev_open&;
+                                count += int(identical(slot, neighbor_data));
+                                found&.push(slot);
+                            };
+                            @assert_eq(count, 1);
+                            p := open_set_root&;
+                            while => p.is_some() {
+                                @assert(identical(found&.pop().unwrap(), p[].unwrap()));
+                                p = p.Some.next_open&;
+                            };
+                            @assert_eq(found.len, 0);
+                        };
+                        
+                        (open_set, open_set_root)
                     };
                 };
             };
         };
-        best
+
+        @println("end of open_set (this is bad)");
+        MAX_i64
     };
 }
-
-PriorityQueue :: fn($T: Type) Type = {
-    Item :: @struct(value: T, priority: i64);
-    Self :: @struct(buf: List(Item));
-    fn init(a: Alloc) Self = (buf = Item.list(a));
-    fn insert(self: *Self, value: T, priority: i64) void = {
-        if self.buf.items().index_of(fn(it) => it.value& == value&) { i |
-            if self.buf[i].priority == priority {
-                return();
-            };
-            self.buf&.ordered_remove(i);
-        };
-        i := 0;
-        while => i < self.buf.len && self.buf[i].priority > priority { 
-            i += 1;
-        };
-        self.buf&.insert(i, (value = value, priority = priority));
-    }
-    fn pop_min(self: *Self) ?T = {
-        it := self.buf&.pop() || return(.None);
-        (Some = it.value)
-    }
-    Self
-};
 
 #use("@/lib/collections/bit_set.fr");
 #use("@/lib/collections/map.fr");
