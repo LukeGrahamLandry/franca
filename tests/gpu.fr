@@ -127,10 +127,17 @@ tests :: filter_tests @const_slice(@as(TestCase)
         t.frame();
     }),
     ("@/examples/circuit/gui.fr", 2, fn(t) = {
+        s := import("@/examples/circuit/gui.fr").State.ptr_from_raw(t.userdata);
+        dowhile {
+            t.app.frame(); 
+            s.loader.progress != .Idle
+        };
         t.frame();
-        range(0, 4000) { _ | t.key(press = .RIGHT_BRACKET); };
-        t.key(press = .SPACE);
+        t.key(press = .E);
         t.frame();
+        
+        // this is here instead of standalone so dont have to recompile the thing
+        import("@/examples/circuit/ui_test.fr")'main();
     }),
     ("@/examples/gpu/maze_game/main.fr", 1, fn(t) = {
         t.frame();
@@ -232,11 +239,14 @@ main :: fn() void = {
     inline_for tests { $it |
         mark := temp().mark();
         commit_listener_count := sg.commit_listeners.len;
-        app := init_headless_app(it._0, sg, at, W, H);
+        
+        UserData :: import(it._0).State;
+        app, userdata := init_headless_app2(UserData, sg, at, W, H, temp());
         t := @ref @as(Test) (
             app = app, sg = sg, scratch = scratch, image = image,
             out = out.rest(prefix.len),
             out_index = out_index, limit = it._1,
+            userdata = UserData.raw_from_ptr(userdata),
         );
         
         (it._2)(t);
@@ -305,12 +315,6 @@ drop_offscreen_att :: fn(sg: *Sg.Self, it: ~T) void #where = {
     it.att.id = 0; it.img.id = 0; it.d_img.id = 0;
 }
 
-init_headless_app :: fn($path: Str, sg: *Sg.Self, at: Sg.Attachments, W: i64, H: i64) *Sapp.Self = {
-    UserData :: import(path).State;
-    app, _ := init_headless_app2(UserData, sg, at, W, H, temp());
-    app
-}
-
 init_headless_app2 :: fn($UserData: Type, sg: *Sg.Self, at: Sg.Attachments, W: i64, H: i64, a: Alloc) Ty(*Sapp.Self, *UserData) #generic = {
     app := a.box_zeroed(Sapp.Self);
     app.clear_requests();
@@ -368,6 +372,7 @@ Test :: @struct {
     out_index: i64;
     out: []u8;
     limit: i64;
+    userdata: rawptr;
 };
 
 fn frame(t: *Test) void = {

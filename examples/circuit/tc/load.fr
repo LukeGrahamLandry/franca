@@ -14,6 +14,7 @@ Circuit :: @struct {
     max: Vec2;
     dependencies: RawList(CustomId);
     name: Str;
+    category := "";
     arity: Ty(i64, i64) = (-1, -1);
     has_bidirectional_pins := false;
     v2 := false;
@@ -155,7 +156,7 @@ LoadedFile :: @struct(data: []u8, name: Str);
 // TODO: don't require loading a specific circuit at this point (allow just loading all)
 load_all_circuits :: fn(original_root: Str, a: Alloc, warn: *List(u8)) Ty([]Circuit, i64, []LoadedFile) = {
     root := original_root;
-    root_name := name_from_path(root);
+    root_name, _ := name_from_path(root, 0);
     while => !root.ends_with("schematics/") && root.len > 0 {
         root = root.pop_path_segment();
     };
@@ -181,12 +182,14 @@ load_all_circuits :: fn(original_root: Str, a: Alloc, warn: *List(u8)) Ty([]Circ
             @fmtln(warn, "failed to read [%]", path);
             continue();
         };
-        name := name_from_path(path).shallow_copy(a);
+        name, category := name_from_path(path, root.len);
         res := load_circuit(in, a, name);
         info := res.or(fn(msg) => {
             @fmtln(warn, "failed to load [%]: %", path, msg);
             continue();
         });
+        info.name = name.shallow_copy(a);
+        info.category = category.shallow_copy(a);
         if circuits.contains(fn(it) => it.id.id == info.id.id) {
             @fmtln(warn, "duplicate id [%]: %", info.id.id, info.name);
         };
@@ -2133,7 +2136,7 @@ safe_name :: fn(name: Str, a: Alloc) Str = {
     mangled_name.items()
 };
 
-name_from_path :: fn(path: Str) Str = {
+name_from_path :: fn(path: Str, root_len: i64) Ty(Str, Str) = {
     name := path;
     name = name.pop_path_segment();  // circuit.data
     prefix := name.pop_path_segment();
@@ -2144,16 +2147,21 @@ name_from_path :: fn(path: Str) Str = {
         prefix = name.pop_path_segment();
     };
     name = name.rest(prefix.len);
-    name
+    category := prefix.rest(root_len);
+    for root_levels { it |
+        _ := category&.pop_prefix(it);
+    };
+    (name, category)
 };
 
+root_levels :: @const_slice("architecture", "component_factory", "foundry");
 collect_schematics :: fn(tc_save_root: Str, a: Alloc) List(Str) = {
     files := Str.list(a);
     dirs := Str.list(temp());
     tc_save_root.len -= int(tc_save_root.ends_with("/"));
-    dirs&.push(@tfmt("%/architecture", tc_save_root));
-    dirs&.push(@tfmt("%/component_factory", tc_save_root));
-    dirs&.push(@tfmt("%/foundry", tc_save_root));
+    for root_levels { name |
+        dirs&.push(@tfmt("%/%", tc_save_root, name));
+    };
     while => dirs&.pop() { s |
         _ := (walk_directory_unordered(as_cstr s) { e |
             continue :: local_return;
