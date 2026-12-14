@@ -1,9 +1,54 @@
 
+## (Dec 14)
+
+aoc 11#2:
+- is it actually never disjoint in the real input? 
+  then just store one lo/hi. 
+- dont check all, sample the ones that could be interesting. idk, lo/hi/cmp and 1 up/down and eval/prev of those. 
+- get a number but not right. can check with last attempt until it gets too slow. ah, not disjoint. 93 in. 
+- but each range becomes at most 2 ranges surely. 
+  the part not in the condition stays and the part in the condition is just addition. 
+- 13s: sort. 2.9s: insert into sorted list.  
+  0.1s: two lists merge into sorted list at the end. 
+
+## (Dec 11)
+
+aoc 11#2:
+- hashmap if int keys is too slow. gets stuck at 71.
+- the ops preserve order. when splitting for an if, collect the two sides seperately 
+  and then merge back into new options at the end so can dedup with equality (merge two sorted lists is O(n)).
+  gets stuck at 90. 
+- still way too much memory to store all. but it looks like they tend to be sequential so range set will probably help.
+
+## (Dec 10)
+
+im calling it now, part 2 is gonna be that they can walk through crystals. 
+ah i was wrong, tho i did incorrectly read the instructions as control all at once at first. 
+
+aoc 10#2
+- dont go backwards immediately
+- save list of goals from part1 and use shortest distance to guess which direction to try first
+- looking suspiciously like a star but without the memo part. i did it before for the idle game, might as try it properly here. 
+  cant overestimate cause then dont find shortest. best case is all can share the move. 
+- better queue 
+
+## (Dec 9)
+
+aoc 9#2: looking at each dot and trying all options that don't break a rule is too slow. 
+follow the path and insert a valid next one? instant for the two examples but still too slow for giant one. 
+ugh, i just had `ok := true` flipped. they're actually the same. 
+try putting the part1 solve thing inside after making a change there might be forced moves that can be done faster. 
+still too slow. 
+
 ## (Dec 7)
 
 - aoc 7#2. X is never on the left. can do backwards if know everything on the right. 
   ah there are also aliases where left and one right is shared so the other right is same as in another rule. 
   still no, sad. do i really have to turn the whole thing into a matrix and paste it into wolframalpha? that seems so out of place compared to the rest. 
+- 8#2: fair enough, can't make 100tb of list. i dont care enough to do math.
+  for each char just find copy source index and redo with that until get to the seed. 
+  wasted some time on starting at dest=0 instead of seed.len. 
+  285ms is kinda slow. memo n,dest,step tuples so can skip. 
 
 ## (Dec 6)
 

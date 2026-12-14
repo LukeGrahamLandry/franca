@@ -1,0 +1,532 @@
+main :: fn() void = {
+    s := import("@/lib/sys/fs.fr")'read_file_from_last_arg();
+    s := s.split("\n", temp()).items();
+    
+    Op :: @struct(mul: i64, add: i64, if: @enum(Lt, Gt, Always), cmp := 0);
+    ops := temp().alloc_init(Op, s.len) { i |
+        s := s[i];
+        s&.pop_prefix("acc = ");
+        s&.pop_prefix("acc + ");
+        negative := s&.pop_prefix("-");
+        arg, r := convert_number(s, 10, dec_digit);
+        s = r;
+        o: Op = (
+            mul = @if(s&.pop_prefix(" - acc"), -1, 1),
+            add = arg * @if(negative, -1, 1),
+            if = .Always,
+        );
+        if s&.pop_prefix(" if acc ") {
+            o.if = @if(s&.pop_prefix("> "), .Gt, .Lt);
+            s&.pop_prefix("< ");
+            negative := s&.pop_prefix("-");
+            arg, r := convert_number(s, 10, dec_digit);
+            s = r;
+            o.cmp = arg * @if(negative, -1, 1);
+        };
+        o
+    }
+
+    fn eval_cmp(op: *Op, acc: i64) bool = @match(op.if) {
+        fn Gt() => acc > op.cmp;
+        fn Lt() => acc < op.cmp;
+        fn Always() => true;
+    }; 
+    fn eval(op: *Op, acc: i64) i64 = 
+        @if(op.eval_cmp(acc), acc*op.mul + op.add, acc);
+    fn previous(op: *Op, acc: i64) i64 = 
+        op.mul * (acc - op.add);
+
+    acc := 2026;
+    each ops { op |
+        acc = op.eval(acc);
+    };
+    println(acc);
+
+    Range :: @struct(lo: i64, hi: i64);
+    RangeSet :: @struct(buf: List(Range));
+    fn init(a: Alloc) RangeSet = (buf = list(a));
+    fn insert(self: *RangeSet, value: i64) void = {
+        if self.buf.len == 0 || value < self.buf[0].lo - 1 {
+            self.buf&.insert(0, (lo = value, hi = value));
+            return();
+        };
+        if self.buf.len == 1 {
+            it := self.buf[0]&;
+            if value >= it.lo && value <= it.hi {
+                return();
+            };
+            if value == it.lo - 1 {
+                it.lo -= 1;
+                return();
+            };
+            if value == it.hi + 1 {
+                it.hi += 1;
+                return();
+            };
+        };
+        
+        range(0, self.buf.len) { i |
+            it := self.buf[i]&;
+            if value >= it.lo && value <= it.hi {
+                return();
+            };
+            if value == it.lo - 1 {
+                it.lo -= 1;
+                if i > 0 && (it.lo == self.buf[i-1].hi || it.lo == self.buf[i-1].hi + 1) {
+                    it.lo = self.buf[i-1].lo;
+                    self.buf&.ordered_remove(i-1);
+                };
+                return();
+            };
+            if value == it.hi + 1 {
+                it.hi += 1;
+                if i < self.buf.len - 1 && (it.hi == self.buf[i+1].lo || it.hi == self.buf[i+1].lo - 1) {
+                    it.hi = self.buf[i+1].hi;
+                    self.buf&.ordered_remove(i+1);
+                };
+                return();
+            };
+            if value > it.hi && (i == self.buf.len - 1 || value < self.buf[i+1].lo-1) {
+                self.buf&.insert(i+1, (lo = value, hi = value));
+                return();
+            };
+        };
+        unreachable()
+    }
+
+    fn contains(self: *RangeSet, value: i64) bool = {
+        for self.buf { it |
+            if value >= it.lo && value <= it.hi {
+                return true;
+            };
+        };
+        false
+    }
+
+    fn for(self: *RangeSet, $body: @Fn(it: i64) void) void = {
+        for self.buf { it |
+            range(it.lo, it.hi+1) { it |
+                body(it);
+            };
+        };
+    }
+
+    N :: @static_mut 0;
+    #use("@/lib/sys/sync/atomics.fr");
+    
+    options := @ref Range.list(temp());
+    options.push(lo = 2026, hi = 2026);
+    new_a := @ref Range.list(temp());
+    new_b := @ref Range.list(temp());
+    enumerate_rev ops { i, op |
+        new_a.clear();
+        new_b.clear();
+        for options { next |
+            a, b := (op.previous(next.lo), op.previous(next.hi));
+            previous: Range = (lo = min(a, b), hi = max(a, b));
+        
+            @match(op.if) {
+                fn Always() => {
+                    new_a.push(previous);
+                }
+                fn Lt() => {
+                    if next.hi >= op.cmp {
+                        new_a.push(lo = max(next.lo, op.cmp), hi = next.hi);
+                    };
+                    if previous.lo < op.cmp {
+                        new_b.push(lo = previous.lo, hi = min(previous.hi, op.cmp - 1));
+                    };
+                }
+                fn Gt() => {
+                    if next.lo <= op.cmp {
+                        new_a.push(lo = next.lo, hi = min(next.hi, op.cmp));
+                    };
+                    if previous.hi > op.cmp {
+                        new_b.push(lo = max(previous.lo, op.cmp + 1), hi = previous.hi);
+                    };
+                }
+            }
+        };
+//
+//        out := @ref u8.list(temp());
+//        @fmt(out, "%/% % ", ops.len-i, ops.len, new_options.len);
+//        @fmt(out, "\nA: ");
+//        for new_a { it |
+//            @fmt(out, "(%, %), ", it.lo, it.hi);
+//        };
+//        @fmt(out, "\nB: ");
+//        for new_b { it |
+//            @fmt(out, "(%, %), ", it.lo, it.hi);
+//        };
+//        @fmt(out, "\n");
+//        print(out.items());
+
+        options.clear();
+    
+        @if(new_a.len > 0 && new_a[0].lo > new_a[new_a.len-1].lo) new_a.items().reverse();
+        @if(new_b.len > 0 && new_b[0].lo > new_b[new_b.len-1].lo) new_b.items().reverse();
+
+        a, b := (0, 0);
+        while => a < new_a.len && b < new_b.len {
+            if new_a[a].lo < new_b[b].lo {
+                options.checked_push_range(new_a[a]);
+                a += 1;
+            } else {
+                options.checked_push_range(new_b[b]);
+                b += 1;
+            };
+        };
+        for new_b.items().rest(b) { it |
+            options.checked_push_range(it);
+        };
+        for new_a.items().rest(a) { it |
+            options.checked_push_range(it);
+        };
+        
+        checked_push_range :: fn(self: *List(Range), new: Range) void = {
+            @assert(new.lo <= new.hi);
+            @assert(self.len == 0 || new.hi > self[self.len - 1].hi);
+            self.push(new);
+
+            if self.len >= 2 {
+                i := self.len-2;
+                if self[i].hi >= self[i+1].lo-1 {
+                    self[i].hi = max(self[i].hi, self[i+1].hi);
+                    self.len -= 1;
+                };
+            };
+        };
+        
+        insert_range :: fn(self: *List(Range), new: Range) void = {
+            @if(new.lo > new.hi) return();
+            
+            if self.len == 0 || new.hi > self[self.len - 1].hi {
+                return self.push(new);
+            };
+            if new.lo < self[0].lo {
+                if new.hi >= self[0].lo-1 {
+                    self[0] = (lo = new.lo, hi = max(new.hi, self[0].hi));
+                    return();
+                };
+
+                return self.insert(0, new);
+            }
+            
+            range_rev(0, self.len) { i |
+                if new.lo > self[i].lo {
+                    self.insert(i+1, new);
+                    return();
+                }
+            };
+            unreachable();
+        }
+
+//        range_rev(0, options.len - 1) { i |
+//            if options[i].hi >= options[i+1].lo-1 {
+//                options[i].hi = max(options[i].hi, options[i+1].hi);
+//                options.ordered_remove(i+1);
+//                @println("A % %", i64.atomic_inc(N), i);
+//            }
+//        };
+//
+//        
+//        range_rev(0, options.len - 1) { i |
+//            @assert(options[i].hi < options[i+1].lo-1);
+//        };
+//        range_rev(0, options.len) { i |
+//            @assert(options[i].lo <= options[i].hi, "x");
+//        }
+    }
+
+    two := 0;
+    for options { it |
+        two += it.hi-it.lo+1;
+    };
+    println(two);
+
+    /*
+    options: RangeSet = init(temp());
+    options&.insert(2026);
+    lo, hi := (2026, 2026);
+    enumerate_rev ops { i, op |
+        @println("%/% (%, %)", i, ops.len, lo, hi);
+        n_lo, n_hi := (lo, hi);
+
+        lo = MAX_i64;
+        hi = MIN_i64;
+
+        samples := @ref i64.list(temp());
+        new := @slice(n_lo, n_hi, op.cmp, -n_lo, -n_hi, -op.cmp);
+        for new { new |
+            range(-1, 2) { off |
+                new := new + off;
+                @if(new >= n_lo && new <= n_hi) samples.push(new);
+                {
+                    new := op.eval(new);
+                    @if(new >= n_lo && new <= n_hi) samples.push(new);
+                };
+                new := op.previous(new);
+                @if(new >= n_lo && new <= n_hi) samples.push(new);
+            };
+        };
+        @println("samples: %", samples.items());
+        for samples { next |
+            previous := op.previous(next);
+            if op.eval_cmp(previous) {
+                lo = min(lo, previous);
+                hi = max(hi, previous);
+            };
+            if !op.eval_cmp(next) {
+                lo = min(lo, next);
+                hi = max(hi, next);
+            };
+        };
+
+        if true {
+            if op.if == .Always {
+                each options.buf& { next |
+                    a, b := (op.previous(next.lo), op.previous(next.hi));
+                    next[] = (lo = min(a, b), hi = max(a, b));
+                };
+                Sort'default(Range, options.buf.items(), fn(a, b) => a.lo <= b.lo);
+            } else {
+                new_options: RangeSet = init(temp());
+                // :SLOW
+                for options& { next |
+                    previous := op.previous(next);
+                    if op.eval_cmp(previous) {
+                        new_options&.insert(previous);
+                    };
+                    if !op.eval_cmp(next) {
+                        new_options&.insert(next);
+                    };
+                };
+                options = new_options;
+            };
+            @assert_eq(options.buf.len, 1, "disjoint %", {
+                out := @ref u8.list(temp());
+                for options.buf& { it |
+                    @fmt(out, "(%, %), ", it.lo, it.hi);
+                };
+                out.items()
+            });
+            @assert(options.buf[0].lo == lo && options.buf[0].hi == hi, "(%, %) vs (%, %); inverse(hi)=%", lo, hi, options.buf[0].lo, options.buf[0].hi, op.eval(options.buf[0].hi));
+        };
+
+
+        if true {
+            foo := @slice( (lo, 1), (hi, -1) );
+            for foo { start, step |
+                while => start >= lo && start <= hi {
+                    acc := start;
+                    each ops.rest(i) { op |
+                        acc = op.eval(acc);
+                    };
+                    @assert_eq(acc, 2026, "bad input = %", start);
+        
+                    start += step*10000;
+                }
+            };
+        };
+    };
+    @println("% %", lo, hi);
+    println(hi-lo+1);
+    bad := @slice(lo-1, hi+1);
+    for bad { acc |
+        each ops { op |
+            acc = op.eval(acc);
+        };
+        @assert_ne(acc, 2026);
+    };
+    foo := @slice( (lo, 1), (hi, -1) );
+    for foo { start, step |
+        while => start >= lo && start <= hi {
+            acc := start;
+            each ops { op |
+                acc = op.eval(acc);
+            };
+            @assert_eq(acc, 2026, "bad input = %", start);
+
+            start += step*1000;
+        }
+    };
+    */
+    
+    /*
+    lo, hi := (2026, 2026);
+    enumerate_rev ops { i, op |
+        @println("%/% (%, %)", ops.len-i, ops.len, lo, hi);
+        n_lo, n_hi := (lo, hi);
+
+        lo = MAX_i64;
+        hi = MIN_i64;
+        
+        range(n_lo, n_hi+1) { next |
+            previous := op.previous(next);
+            if op.eval_cmp(previous) {
+                lo = min(lo, previous);
+                hi = max(hi, previous);
+            };
+            if !op.eval_cmp(next) {
+                lo = min(lo, next);
+                hi = max(hi, next);
+            };
+        };
+    };
+    println(hi-lo+1);
+    */
+    
+    /*
+    options: RangeSet = init(temp());
+    options&.insert(2026);
+    enumerate_rev ops { i, op |
+        //@println("# mul=% add=% if=% cmp=%", op.mul, op.add, op.if, op.cmp);
+        out := @ref u8.list(temp());
+        @fmt(out, "%/% ", ops.len-i, ops.len);
+        for options.buf& { it |
+            @fmt(out, "(%, %), ", it.lo, it.hi);
+        };
+        //@fmt(out, "; ");
+        //for options& { acc |
+        //    @fmt(out, "%, ", acc);
+        //};
+        println(out.items());
+
+        if op.if == .Always {
+            each options.buf& { next |
+                a, b := (op.previous(next.lo), op.previous(next.hi));
+                next[] = (lo = min(a, b), hi = max(a, b));
+            };
+            Sort'default(Range, options.buf.items(), fn(a, b) => a.lo <= b.lo);
+        } else {
+            new_options: RangeSet = init(temp());
+            // :SLOW
+            for options& { next |
+                previous := op.previous(next);
+                if op.eval_cmp(previous) {
+                    new_options&.insert(previous);
+                };
+                if !op.eval_cmp(next) {
+                    new_options&.insert(next);
+                };
+            };
+            options = new_options;
+        };
+
+        i += 1;
+    }
+
+    // :SLOW
+    two := 0;
+    for options& { _ |
+        two += 1;
+    };
+    println(two);
+    */
+    
+    /*
+    N := 926182630;
+    enabled := @ref i64.list(N, general_allocator());
+    disabled := @ref i64.list(N, general_allocator());
+    options := @ref i64.list(N, general_allocator());
+    options.push(2026);
+    i := -1;
+    each_rev ops { op |
+        @println("# mul=% add=% if=% cmp=%", op.mul, op.add, op.if, op.cmp);
+
+        if op.if == .Always {
+            each options { it |
+                next := it[];
+                previous := @if(op.mul == 1, next - op.add, -next + op.add);
+                it[] = previous;
+            };
+            @if(options[0] >= options[options.len-1]) options.items().reverse();
+        } else {
+            enabled.clear();
+            disabled.clear();
+            @if(options[0] > options[options.len-1]) panic("out of order");
+            for options { next |
+                previous := @if(op.mul == 1, next - op.add, -next + op.add);
+                if op.eval_cmp(previous) {
+                    enabled.push(previous);
+                };
+                if !op.eval_cmp(next) {
+                    disabled.push(next);
+                };
+            };
+            
+            @if(enabled.len > 0) @if(enabled[0] >= enabled[enabled.len-1]) enabled.items().reverse();
+            @if(disabled.len > 0) @if(disabled[0] >= disabled[disabled.len-1]) disabled.items().reverse();
+            options.clear();
+            e, d := (0, 0);
+            while => e < enabled.len && d < disabled.len {
+                if enabled[e] < disabled[d] {
+                    @if(options.len == 0 || options[options.len-1] != enabled[e]) options.push(enabled[e]);
+                    e += 1;
+                } else {
+                    @if(options.len == 0 || options[options.len-1] != disabled[d]) options.push(disabled[d]);
+                    d += 1;
+                };
+            };
+
+            @if(e < enabled.len) options.push_all(enabled.items().rest(e));
+            @if(d < disabled.len) options.push_all(disabled.items().rest(d));
+
+            //@println("- %", enabled.items());
+            //@println("- %", disabled.items());
+        };
+
+        range(0, options.len - 1) { i |
+            @assert(options[i] < options[i+1]);
+        };
+
+        @println("- %", options.items());
+        //println("===");
+        n := options.len;
+        @println("# %/% %", i, ops.len, n);
+        i += 1;
+    };
+
+    println(options.len);
+    */
+
+    /*
+    options: HashSet(i64) = init(general_allocator());
+    options&.insert(2026);
+    i := 0;
+    to_add: HashSet(i64) = init(general_allocator());
+    each_rev ops { op |
+        @println("# mul=% add=% if=% cmp=%", op.mul, op.add, op.if, op.cmp);
+        //out := @ref u8.list(temp());
+        //for_keys options& { acc |
+        //    @fmt(out, "%, ", acc);
+        //};
+        //println(out.items());
+    
+        to_add&.clear();
+        n := 0;
+        retain options.raw& { next, _ |
+            next := next[];
+            previous := @if(op.mul == 1, next - op.add, -next + op.add);
+            if op.eval_cmp(previous) {
+                to_add&.insert(previous);
+            };
+            n += 1;
+            !op.eval_cmp(next)
+        };
+        for_keys to_add& { it |
+            options&.insert(it);
+        };
+        @println("# %/% %", i, ops.len, n);
+        i += 1;
+    };
+    two := 0;
+    for_keys options& { _ |
+        two += 1;
+    };
+    println(two);
+    */
+    
+}
+
+#use("@/lib/collections/map.fr");
