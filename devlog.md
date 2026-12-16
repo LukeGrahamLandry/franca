@@ -1,4 +1,13 @@
 
+## (Dec 16)
+
+aoc 12:
+- #1 already too big to create the whole map. 19^8 is 17gb and thats just one side. 
+  obviously need to work up from the bottom (ex. compute distance between doors once per mundane room). 
+- aaa wasted time on `room := rooms[r];` and then setting a field without `&` 
+- i can do two levels and see the right answer (40) for the example. 
+- starting with doing the levels seperately. need to figure out how to represent it so the recursion is obvious, not different types. 
+
 ## (Dec 14)
 
 aoc 11#2:
@@ -10,6 +19,15 @@ aoc 11#2:
   the part not in the condition stays and the part in the condition is just addition. 
 - 13s: sort. 2.9s: insert into sorted list.  
   0.1s: two lists merge into sorted list at the end. 
+
+10#2:
+its really a problem how hard it is to stop messing with it even when it doesn't matter. 
+im sure spending a long time messing around with (making a queue out of a linked list 
+(after my array list one was doing a lot of inserting near the beginning)) when you're supposed to do it with a heap anyway. 
+i assume the actual problem is with the heuristic or something weird about finding neighbors. 
+i feel like often in these puzzles the algorithm part is so much of a win that the queue being slow or whatever doesn't matter. 
+oh well, as long as i can convince myself im getting better at doing stuff i guess its not a waste of time. 
+i did get it to work but its way too slow for my nice test that runs everything. 
 
 ## (Dec 11)
 

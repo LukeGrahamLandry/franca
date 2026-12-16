@@ -1,0 +1,219 @@
+
+Room :: @struct {
+    r: [][]u8;
+    m: [][]u8;
+
+    // how many steps to get from any door in mundane to any other
+    m_weights: Array(Array(i64, 4), 4) = ((MAX_i64, ..MAX_i64), ..(MAX_i64, ..MAX_i64));  // [in][out]
+    // " from any side door to any other
+    r_weights: []DoorNode = empty();
+};
+DoorNode :: @struct(in: EdgeDoor, out: EdgeDoor, weight: i64);
+directions :: @const_slice((0, 1), (1, 0), (-1, 0), (0, -1));  // (down,right,left,up)
+EdgeDoor :: @struct(i: i64, d: i64);
+
+main :: fn() void = {
+    s := import("@/lib/sys/fs.fr")'read_file_from_last_arg();
+    s := s.split("\n", temp()).items();
+    rooms := temp().alloc_zeroed(Room, 256);  // [ascii]
+    w := s[2].len;
+
+    // mundane has a door in the center of each side
+    doors := @slice((w-1)*w + w/2, (w/2)*w + w-1, (w/2)*w + 0, (0)*w + w/2);  // [direction index] 
+    // first level of recursive has `w` doors in each direction
+    doors_r1 := {
+        doors := @ref i64.list(temp());
+        first_door := @slice( (0, w/2), (w/2, 0), (w*w - w/2, w*w-1), (w*w-1, w*w - w/2), );
+        enumerate first_door { d, first |
+            x, y := first[];
+            dx, dy := directions[d];
+            range(0, w) { _ |
+                doors.push(y*(w*w) + x);
+                x += dx; y += dy;
+            };
+        };
+        doors.items()
+    };
+
+    edge_doors := {
+        doors := @ref EdgeDoor.list(temp());
+        first_door := @slice( (0, 0), (0, 0), (w-1,w-1), (w-1, w-1), );
+        sides := @slice(2, 3, 0, 1);
+        enumerate first_door { d, first |
+            x, y := first[];
+            dx, dy := directions[d];
+            range(0, w) { _ |
+                doors.push(i = y*w + x, d = sides[d]);
+                x += dx; y += dy;
+            };
+        };
+        doors.items()
+    };
+
+    room_names := @ref i64.list(temp());
+    while => s.len > 0 {
+        @assert s[0]&.pop_prefix("Room \"");
+        key := s[0][0];
+        room_names.push(key.zext());
+        s[0] = s[0].rest(1);
+        @assert s[0]&.pop_prefix("\":");
+        @assert(s[0] == "" && s[1] == "" && s[1+w+1] == "");
+        m := s.subslice(1+w+1+1, w);
+        rooms[key.zext()] = (r = s.subslice(1+1, w), m = m);
+        for doors { i |
+            y, x := i.div_mod(w);
+            @assert(m[y][x] == ".".ascii());
+        };
+        s = s.rest(1+w+1+w+1);
+        range(0, 2) { _ |
+            s = s.rest(int(s.len > 0 && s[0] == ""));
+        };
+    };
+
+    seen: DynamicBitSet = empty(temp());
+    out := @ref u8.list(temp());
+    for room_names { r |
+        room := rooms[r]&;
+        @fmt(out, "%: [", (@ref @as(u8) r.trunc()).slice(1));
+        range(0, 4) { in_dir |
+            range(0, 4) { out_dir |
+                seen&.clear();
+                n := count_base_route(seen&, room.m, doors[in_dir], doors[out_dir], 0);
+                room.m_weights&[in_dir]&[out_dir] = n;
+                @fmt(out, "%, ", n);
+            };
+            @fmt(out, "| ");
+        };
+        @fmtln(out, "]");
+    };
+    @fmtln(out, "---");
+    
+    for room_names { r |
+        @fmt(out, "%: [", (@ref @as(u8) r.trunc()).slice(1));
+        weights := @ref DoorNode.list(temp());
+        for edge_doors { src |
+            for edge_doors { dest |
+                seen&.clear();
+                n := count_first_rec(seen&, rooms, r, src, dest, 0);
+                if n != MAX_i64 && n != 0 {
+                    weights.push(in = src, out = dest, weight = n);
+                    @fmt(out, "(%:%->%:%=%), ", src.i, src.d, dest.i, dest.d, n);
+                };
+            };
+        };
+        rooms[r].r_weights = weights.items();
+        @fmtln(out, "]");
+    };
+    @fmtln(out, "---");
+    
+    for room_names { r |
+        room := rooms[r]&;
+        @fmt(out, "%: [", (@ref @as(u8) r.trunc()).slice(1));
+        new_doors := @ref Ty(EdgeDoor, DoorNode).list(temp());
+        for edge_doors { src |
+            y, x := src.i.div_mod(w);
+            child_room_i: i64 = room.r[y][x].zext();
+            for rooms[child_room_i].r_weights { child_src_door |
+                if child_src_door.in.d == src.d {
+                    push(new_doors, (src, child_src_door));
+                };
+            };
+        };
+        for new_doors { src |
+            for new_doors { dest |
+                seen&.clear();
+                n := count_second_rec(seen&, rooms, r, src, dest, 0);
+                if n != MAX_i64 && n != 0 {
+                    //@fmt(out, "(%:%->%:%=%), ", src.i, src.d, dest.i, dest.d, n);
+                };
+            };
+        };
+        @fmtln(out, "]");
+    };
+
+    print(out.items());
+}
+
+count_second_rec :: fn(seen: *DynamicBitSet, rooms: []Room, room_i: i64, i: Ty(EdgeDoor, DoorNode), goal: Ty(EdgeDoor, DoorNode), length: i64) i64 = {
+    room := rooms[room_i]&;
+    w := room.m.len;
+    y, x := i._0.i.div_mod(w);
+    child_room_index: i64 = room.r[y][x].zext();
+    child_room := rooms[child_room_index]&;
+
+    if i._0.i == goal._0.i {
+        todo();
+        //weight := child_room.m_weights&[i.d]&[goal.d];
+        //@if(weight == MAX_i64) return(MAX_i64);
+        //return length + weight;
+    };
+    idx := i._0.i*4+i._0.d;  // TODO
+    @if(seen.get_set(idx)) return(MAX_i64);
+    
+    best := MAX_i64;
+    for child_room.r_weights { move |
+        if move.in.i == i._1.in.i && move.in.d == i._1.in.d {
+            // TODO: need to find corisoponding move in the target
+            new_i: Ty(EdgeDoor, DoorNode) = ((i = 0, d = 0), move);
+            weight := move.weight;
+            if weight != MAX_i64 && weight != 0 {
+                best = min(best, count_second_rec(seen, rooms, room_i, new_i, goal, length + weight + 1));
+            };
+        };
+    };
+    seen.unset(idx);
+    best
+};
+
+count_first_rec :: fn(seen: *DynamicBitSet, rooms: []Room, room_i: i64, i: EdgeDoor, goal: EdgeDoor, length: i64) i64 = {
+    room := rooms[room_i]&;
+    w := room.m.len;
+    y, x := i.i.div_mod(w);
+    child_room_index: i64 = room.r[y][x].zext();
+    child_room := rooms[child_room_index]&;
+
+    if i.i == goal.i {
+        weight := child_room.m_weights&[i.d]&[goal.d];
+        @if(weight == MAX_i64) return(MAX_i64);
+        return length + weight;
+    };
+    @if(seen.get_set(i.i*4+i.d)) return(MAX_i64);
+    
+    best := MAX_i64;
+    range(0, 4) { d |
+        dx, dy := directions[d];
+        x := x+dx;
+        y := y+dy;
+        if x >= 0 && x < w && y >= 0 && y < w {
+            new_i: EdgeDoor = (i = y*w+x, d = 3-d);
+            weight := child_room.m_weights&[i.d]&[d];
+            if weight != MAX_i64 && weight != 0 {
+                best = min(best, count_first_rec(seen, rooms, room_i, new_i, goal, length + weight + 1));
+            };
+        };
+    };
+    seen.unset(i.i*4+i.d);
+    best
+};
+
+count_base_route :: fn(seen: *DynamicBitSet, s: [][]u8, i: i64, goal: i64, length: i64) i64 = {
+    y, x := i.div_mod(s.len);
+    @if(i == goal) return(length);
+    @if(s[y][x] == "#".ascii()) return(MAX_i64);
+    @if(seen.get_set(i)) return(MAX_i64);
+
+    best := MAX_i64;
+    range(0, 4) { d |
+        dx, dy := directions[d];
+        x := x+dx;
+        y := y+dy;
+        if x >= 0 && x < s[0].len && y >= 0 && y < s.len {
+            best = min(best, count_base_route(seen, s, y*s.len+x, goal, length + 1));
+        };
+    };
+    seen.unset(i);
+    best
+};
+
+#use("@/lib/collections/map.fr");
+#use("@/lib/collections/bit_set.fr");
