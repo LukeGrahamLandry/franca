@@ -1,0 +1,33 @@
+
+// rfc3174
+sha1 :: Sha256'hash_g(Array(u32, 5), update_sha1, Sha256'finalize_g(Array(u32, 5), update_sha1, true), 
+    @as(Array(u32, 5)) (0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0));
+update_sha1 :: fn(h: *Array(u32, 5), chunk: *Array(u8, 64)) void = {
+    K :: @const_slice(0x5A827999, 0x6ED9EBA1, 0x8F1BBCDC, 0xCA62C1D6);
+
+    // TODO: is alignment real? 
+    M := ptr_cast_unchecked(@type chunk[], Array(u32, 16), chunk);
+    A, B, C, D, E := (h[0], h[1], h[2], h[3], h[4]);
+
+    W := @ref @uninitialized Array(u32, 80);
+    quad(0, => B.bit_and(C).bit_or(B.bit_not().bit_and(D)));
+    quad(1, => B.bit_xor(C).bit_xor(D));
+    quad(2, => B.bit_and(C).bit_or(B.bit_and(D)).bit_or(C.bit_and(D)));
+    quad(3, => B.bit_xor(C).bit_xor(D));
+    
+    h[0] += A; h[1] += B; h[2] += C; h[3] += D; h[4] += E;
+    
+    quad :: fn(i: i64, $f: @Fn() u32) => {
+        range(0, 20) { j |
+            t := i*20 + j;
+            W[t] = @if(t < 16, M[t].byte_swap(),
+                W[t-3].bit_xor(W[t-8]).bit_xor(W[t-14]).bit_xor(W[t-16]).rotate_left(1));
+            TEMP := A.rotate_left(5) + f() + E + W[t] + K[i];
+            E = D;
+            D = C;
+            C = B.rotate_left(30);
+            B = A;
+            A = TEMP;
+        };
+    };
+}
