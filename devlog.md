@@ -1,4 +1,11 @@
 
+## (Dec 17)
+
+- sha1: convenient that all these hash functions are the same shape (sha256,md5)
+  - mistakes: used little endian. confused by count in their examples (i was doing h(h(...(x))) instead of h(x..x..x...). dont care enough to make it incremental yet). 
+- hmac
+  - mistakes: used ipad twice.
+
 ## (Dec 16)
 
 aoc 12:

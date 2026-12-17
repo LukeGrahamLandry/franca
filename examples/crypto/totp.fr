@@ -1,4 +1,33 @@
 
+// rfc2104
+// TODO: make my hashers incremental so don't have to allocate the whole buf.  
+hmac :: fn($Digest: Type, $hash: @Fn(m: []u8) Digest, K: []u8, text: []u8) Digest #generic = {
+    if K.len > 64 {
+        K = (@ref hash(K)).items().interpret_as_bytes();
+    };
+    
+    pad := @ref @uninitialized Array(Array(u8, 64), 2);
+    pad[0]&.items().set_bytes(0x36);  // i
+    pad[1]&.items().set_bytes(0x5C);  // o
+    range(0, K.len) { i |
+        each pad { it |
+            it[i] = it[i].bit_xor(K[i]);
+        };
+    };
+    
+    buf := temp().alloc_uninit(u8, text.len + 64);  // :SLOW
+    buf.slice(0, 64).copy_from(pad[0]&.items());
+    buf.rest(64).copy_from(text);
+    
+    h := hash(buf);
+    
+    buf := temp().alloc_uninit(u8, 64 + size_of(@type h));  // :SLOW
+    buf.slice(0, 64).copy_from(pad[1]&.items());
+    buf.rest(64).copy_from(h&.items().interpret_as_bytes());
+    
+    hash(buf)
+}
+
 // rfc3174
 sha1 :: Sha256'hash_g(Array(u32, 5), update_sha1, Sha256'finalize_g(Array(u32, 5), update_sha1, true), 
     @as(Array(u32, 5)) (0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0));
