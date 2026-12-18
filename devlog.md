@@ -1,10 +1,28 @@
 
+## (Dec 18)
+
+query parameters are boring. 
+
 ## (Dec 17)
+
+i've been in a phase of setting up backups for whatever files i possess 
+and one of the things i haven't really thought about is the like 6 digit cycling 2fa 
+codes and how fucked i'd be if my phone dies. i vaugely imagined that google authenticator 
+was talking to google every time i authenticated and there was just no winning but no 
+its somehow a great system and i can have the keys (in the form of a qr code for some reason) 
+and import it into something else. so in the effort of understanding things i want to try to make one of those myself. 
+a funny stretch goal would be to connect a camera to a little computer that doesn't talk to the internet 
+and have them live in that. thats self contained enough for this paragraph to go in a writeup if i get that far. 
 
 - sha1: convenient that all these hash functions are the same shape (sha256,md5)
   - mistakes: used little endian. confused by count in their examples (i was doing h(h(...(x))) instead of h(x..x..x...). dont care enough to make it incremental yet). 
 - hmac
   - mistakes: used ipad twice.
+- hotp. mistakes: zext.byteswap instead of byteswap.zext.
+
+aaaa
+- the temptation to feed my real qr codes into an online reader to get the urls is hard to resist even tho thats the dumbest idea possible. 
+- rfc draft that cites slop repo really kills my sparkle so thats all for today
 
 ## (Dec 16)
 

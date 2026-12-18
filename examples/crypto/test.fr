@@ -9,7 +9,6 @@ main :: fn() void = {
 
 test_fns :: Type.scope_of(@struct {
 sha1_examples :: fn() = {
-    #use("@/examples/crypto/totp.fr");
     cases := @const_slice(
         ("da39a3ee5e6b4b0d3255bfef95601890afd80709", ""),
         ("2fd4e1c67a2d28fced849ee1bb76e7391b93eb12", "The quick brown fox jumps over the lazy dog"),
@@ -22,12 +21,12 @@ sha1_examples :: fn() = {
 };
 
 hmac_md5_examples :: fn() = {
-    #use("@/examples/crypto/totp.fr");
     md5 :: import("@/lib/mix/md5.fr").hash;
+    rep :: fn(n, b) => ast_alloc().alloc_init(u8, n, fn(_) => b);
     cases := @const_slice(
-        ("9294727a3638bb1c13f48ef8158bfc9d", ast_alloc().alloc_init(u8, 16, fn(_) => 0x0b), "Hi There"),
+        ("9294727a3638bb1c13f48ef8158bfc9d", rep(16, 0x0b), "Hi There"),
         ("750c783e6ab0b503eaa86e310a5db738", "Jefe", "what do ya want for nothing?"),
-        ("56be34521d144c88dbb8c733f0e8b3f6", ast_alloc().alloc_init(u8, 16, fn(_) => 0xAA), ast_alloc().alloc_init(u8, 50, fn(_) => 0xDD)),
+        ("56be34521d144c88dbb8c733f0e8b3f6", rep(16, 0xAA), rep(50, 0xDD)),
     );
     for cases { output, key, input |
         h := hmac(Array(u32, 4), md5, key, input);
@@ -35,6 +34,42 @@ hmac_md5_examples :: fn() = {
     };
 };
 
+hotp_examples :: fn() = {
+    secret := "12345678901234567890";
+    cases := @const_slice(755224, 287082, 359152, 969429, 338314, 254676, 287922, 162583, 399871, 520489);
+    enumerate cases { count, output |
+        n := hotp(Array(u32, 5), sha1, 6, secret, count);
+        @assert_eq(n, output[]);
+    };
+};
+
+base32_example :: fn() = {
+    #use("@/examples/crypto/otpauth_uri.fr");
+    cases := @const_slice(
+        ("MY======", "f"),
+        ("MZXW6===", "foo"),
+        ("MZXW6YTB", "fooba"),
+        ("JBSWY3DPEHPK3PXP", "Hello!\xde\xad\xbe\xef"),
+    );
+    for cases { input, output |
+        s := @ref u8.list(temp()); 
+        base32_decode(s, input); 
+        @assert_eq(s.items(), output);
+    };
+}
+
+otpauth_parsing :: fn() = {
+    #use("@/examples/crypto/otpauth_uri.fr");
+    
+    url := "otpauth://totp/W3Schools%3Ademo%40example.com?secret=JBSWY3DPEHPK3PXP";
+    p := parse_optauth(url, temp()).unwrap();
+    @assert(p.type == .totp && p.algorithm == "SHA1" && p.digits == 6 && p.period == 30 && p.label == "W3Schools:demo@example.com");
+    
+    n := hotp(Array(u32, 5), sha1, 6, p.secret, 1797602201 / p.period);
+    @assert_eq(n, 820202);
+}
+
+#use("@/examples/crypto/totp.fr");
 });
 
 // TODO: Sha256'hex_g should outline this so don't have to recompile so much

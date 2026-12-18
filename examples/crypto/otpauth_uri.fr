@@ -1,0 +1,126 @@
+// this is maybe a silly place for this but oh well
+
+Config :: @struct {
+    type: @enum(totp, hotp);
+    secret: []u8;
+    algorithm: Str;
+    counter: i64;
+    period: i64;
+    digits: i64;
+    issuer: Str;
+    label: Str;
+};
+
+// theres a draft of an rfc for this written by the plagiarism machine that im not going to link to
+parse_optauth :: fn(url: []u8, a: Alloc) Result(Config, Str) = {
+    @if(!url&.pop_prefix("otpauth://")) return(Err = "expected otpauth scheme");
+
+    type := url&.pop_until_starts_with("/");
+    @if(type != "totp" && type != "hotp") return(Err = "expected totp/hotp");
+    @if(!url&.pop_prefix("/")) return(Err = "truncated");
+    label := url&.pop_until_starts_with("?");
+    @if(!url&.pop_prefix("?")) return(Err = "truncated");
+
+    p := @try(split_query_string(url)) return;
+    secret := p.find(fn(it) => it._0 == "secret") || return(Err = "missing secret=");
+    digits := p.find(fn(it) => it._0 == "digits") || @ref ("", "6");
+    period := p.find(fn(it) => it._0 == "period") || @ref ("", "30");
+    counter := p.find(fn(it) => it._0 == "counter") || @ref ("", "0");
+    algorithm := p.find(fn(it) => it._0 == "algorithm") || @ref ("", "SHA1");
+    issuer := p.find(fn(it) => it._0 == "issuer") || @ref ("", "");
+    out: Config = (
+        type = @if(type == "totp", .totp, .hotp),
+        secret = { s := @ref u8.list(a); base32_decode(s, secret._1); s.shrink_to_fit() }, 
+        algorithm = algorithm._1.url_decode_new(a) || return(Err = "failed decode uri(algorithm)"),
+        issuer = issuer._1.url_decode_new(a) || return(Err = "failed decode uri(issuer)"),
+        label = label.url_decode_new(a) || return(Err = "failed decode uri(label)"),
+        digits = digits._1.try_parse_int() || return(Err = "expected int(digits)"),
+        period = period._1.try_parse_int() || return(Err = "expected int(period)"),
+        counter = counter._1.try_parse_int() || return(Err = "expected int(counter)"),
+    );
+    (Ok = out)
+}
+
+// doesn't decode % so still points into the parameter
+split_query_string :: fn(url: Str) Result(List(Ty(Str, Str)), Str) = {
+    parts := Ty(Str, Str).list(temp());
+    dowhile {
+        key := url&.pop_until_starts_with("=");
+        @if(!url&.pop_prefix("=")) return(Err = "missing value");
+        value := url&.pop_until_starts_with("&");
+        push(parts&, (key, value));
+        url&.pop_prefix("&")
+    };
+    @if(url != "") return(Err = "junk on the end of query string");
+    (Ok = parts)
+}
+
+url_decode_new :: fn(in: []u8, a: Alloc) ?Str = {
+    out := @ref u8.list(a);
+    @if(url_decode(out, in), (Some = out.shrink_to_fit()), .None)
+}
+
+url_decode :: fn(out: *List(u8), in: []u8) bool = {
+    i := 0;
+    while => i < in.len {
+        if in[i] != "%".ascii() {
+            out.push(in[i]);
+        } else {
+            @if(in.len - i < 3) return(false);
+            c, r := convert_number(in.subslice(i+1, 2), 16, hex_digit);
+            @if(r.len > 0) return(false);
+            out.push(c.trunc());
+            i += 2;
+        };
+        i += 1;
+    };
+    true
+}
+
+base32_decode :: fn(out: *List(u8), in: Str) void = {
+    out.reserve(in.len * 5 / 8);
+    i := 0;
+    while => i + 8 <= in.len {
+        v := 0;
+        range(0, 8) { j |
+            bits := in[i+(7-j)].char();
+            v = v.bit_or(bits.shift_left(j*5));
+        };
+        range(0, 5) { j |
+            out.push(v.shift_right_logical((4-j)*8).trunc());
+        };
+    
+        i += 8;
+    };
+
+    out.len -= int(in.ends_with("======"));
+    out.len -= int(in.ends_with("===="));
+    out.len -= int(in.ends_with("==="));
+    out.len -= int(in.ends_with("="));
+
+    char :: fn(c: u8) i64 = {
+        table :: ast_alloc().alloc_init(u8, 255, fn(i) => char_calc(i.trunc()));
+        table[c.zext()].zext()
+    }
+    char_calc :: fn(c: u8) u8 = {
+        @if(c >= "A".ascii() && c <= "Z".ascii()) return((c - "A".ascii()) + 0);
+        @if(c >= "a".ascii() && c <= "z".ascii()) return((c - "a".ascii()) + 0);
+        @if(c >= "2".ascii() && c <= "7".ascii()) return((c - "2".ascii()) + 26);
+        0
+    };
+}
+
+pop_until_starts_with :: fn(s: *Str, $char: Str) Str = {
+    i := 0;
+    while => i < s.len && s[i] != char.ascii() {
+        i += 1;
+    };
+    r := s[].slice(0, i);
+    s[] = s[].rest(i);
+    r
+};
+
+try_parse_int :: fn(s: Str) ?i64 = {
+    n, rest := convert_number(s, 10, dec_digit);
+    @if(rest == "", (Some = n), .None)
+}
