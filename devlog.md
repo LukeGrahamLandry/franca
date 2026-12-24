@@ -5,6 +5,22 @@ the pattern gets so insane when it has to start skipping the fixed square.
 maybe my problem is trying to think of it as 11 different shapes for a byte.
 hopefully it it just works out if i think of it as a stream of bits and a guy walking along and skipping reserved cells.
 
+- am i reading the mask bits reversed? the code started with had 5 which is symetical. 
+- they have i=y,j=x so i was flipped also. 5 treats them uniformly. really picked a shitty confusing example to start with there. 
+- the one from qr.deck is not alnum because they dont do the uppercase thing for you.
+- still doesnt work 
+
+- trying to have the lil generator print the params, somehow pasting 
+  the script part of qr.deck into a file to run makes it `{"error":"data payload is too large"}`,
+  ohhh because it needs the `{data}` part of the deck and undeclared variables silently give nils for every interaction. garbage. 
+  ok always uses mask 0, ugh they give it as an image `%%IMG0AAYABqhUqFSoVA==` so i have to paste it into decker to see which one it is,
+  its the grid so im reading that wrong. tho i did mistakenly think it was horizontal lines when i tried to strech it to see it better.
+- consider the decker one is just fucked somehow. byte&alphanumeric ones made with goqr.me work.
+  and ones made with https://github.com/lifthrasiir/qr.js/blob/4234f130e5137626f8193aba2132575ae1602f39/qr.js that the decker one cites work
+  (pasted in console and then QRCode.generatePNG("HTTPS://LUKEGRAHAMLANDRY.CA") gets a data url and then drop to fit exactly). 
+  so clearly its my problem because my phone can read the decker ones but its not entirely my problem. 
+  maybe they write it wrong and then rely on the error correction to fix it?
+
 ## (Dec 23) qr
 
 better plan is to start with the worked example from the jbirnick. 
