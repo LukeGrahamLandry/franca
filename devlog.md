@@ -1,4 +1,10 @@
 
+## (Dec 24) qr
+
+the pattern gets so insane when it has to start skipping the fixed square. 
+maybe my problem is trying to think of it as 11 different shapes for a byte.
+hopefully it it just works out if i think of it as a stream of bits and a guy walking along and skipping reserved cells.
+
 ## (Dec 23) qr
 
 better plan is to start with the worked example from the jbirnick. 

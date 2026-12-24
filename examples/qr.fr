@@ -43,52 +43,25 @@ main :: fn() void = {
     w /= step; 
     h /= step;
 
-    if true {
-        out := @ref u8.list(temp());
-        range(0, h) { y |
-            range(0, w) { x |
-                out.push_all(@if(bits[y*w+x], "@", "."));
-            };
-            out.push_all("\n");
-        };
-        out.push_all("\n");
-        print(out.items());
-    };
-    
-    self := @ref @as(Reader) (bits = bits, w = w);
+    debug_log_grid(w, h, fn(i) => !bits[i]);
+
+    self := @ref @as(Reader) (
+        bits = bits, w = w, h = h,
+        next_bit_pos = w*h - 1,
+    );
+
+    debug_log_grid(w, h, fn(i) => self.reserved(i));
 
     format := self.read_row_bits(0, 8, 5);
     // TODO: doesnt typecheck if inline the expression :compilerbug
     it := mask_formulas[format.shift_right_logical(2)];
     self.mask = it;
 
-    
-    if true {
-        out := @ref u8.list(temp());
-        range(0, h) { y |
-            range(0, w) { x |
-                out.push_all(@if(it(x, y) == 0, "@", "."));
-            };
-            out.push_all("\n");
-        };
-        print(out.items());
-    };
-
-    enc_len := 0;
+    new := 0;
     range(0, 3) { I |
-        enc_len2 := 0;
-        range(0, 4) { i |
-            x, y := (self.w - 2, h - 1 - i - I*4);
-            n := self.read_row_bits(x, y, 2);
-            mask := int(self'mask(x, y) != 0).bit_or(int(self'mask(x+1, y) != 0).shift_left(1));
-            n = n.bit_xor(mask);
-            //n = n.bit_and(0b1).shift_left(1).bit_or(n.shift_right_logical(1));
-            //enc_len = enc_len.bit_or(n.shift_left(i*2));
-            enc_len2 = enc_len2.shift_left(2).bit_or(n);
-        };
-
-        enc_len = enc_len.bit_or(enc_len2.shift_left(I*8));
+        new = new.bit_or(self.next_byte().shift_left(I*8));
     };
+    enc_len := new;
 
     x := enc_len;
     range(0, 3) { _ |
@@ -102,14 +75,122 @@ main :: fn() void = {
     @println("% % % % %", fmt_hex(enc_len),
         enc_len.bit_and(0b1111), enc_len.shift_right_logical(4).bit_and(0xff), 
         enc_len.shift_right_logical(12).bit_and(0b1111), enc_len.shift_right_logical(16).bit_and(0xff));
+
+
+    message := @ref u8.list(temp());
+    dowhile {
+        i := self.next_bit_pos;
+        y, x := i.div_mod(self.w);
+        b := self.next_byte();
+        @println("[%] (%, %) %", i, x, y, fmt_hex(b));
+        message.push(b.trunc());
+        self.next_bit_pos != 0 && b != 0
+    };
+    println(message.items());
+}
+
+fn debug_log_grid(w: i64, h: i64, $body: @Fn(i: i64) bool) void = {
+    out := @ref u8.list(temp());
+    range(0, h) { y |
+        range(0, w) { x |
+            out.push_all(@if(body(y*w+x), "@", "."));
+        };
+        out.push_all("\n");
+    };
+    out.push_all("\n");
+    print(out.items());
 }
 
 Reader :: @struct {
     bits: []bool;
     w: i64;
+    h: i64;
+    
+    next_bit_pos: i64;
     mask: MaskFn = (fn(_0,_1) = unreachable());
 };
 
+fn next_byte(self: *Reader) i64 = {
+    byte := 0;
+    range(0, 8) { i |
+        byte = byte.bit_or(self.next_bit().int().shift_left(7-i));  // high bit first
+    };
+    byte
+} 
+
+fn next_bit(self: *Reader) bool = {
+    @if(self.next_bit_pos == 0) return(false);
+    
+    y, x := self.next_bit_pos.div_mod(self.w);
+    @println("[%] (%, %)", self.next_bit_pos, x, y);
+    bit := self.bits[self.next_bit_pos].xor(self'mask(x, y) != 0);
+
+
+    // do him snake
+    dowhile {
+        y, x := self.next_bit_pos.div_mod(self.w);
+
+        if x.umod(2) == 0 {
+            x -= 1;
+        } else {
+            going_up := x.udiv(2).umod(2) != 0;
+            end := false
+                || (y == 0 && going_up)
+                || (y == self.h-1 && !going_up);
+
+            @println("going_up=%, end=%", going_up, end);
+            if !end {
+                if going_up {
+                    y -= 1;
+                } else {
+                    y += 1;
+                };
+                x += 1;
+            } else {
+                x -= 1;
+            };
+        };
+
+        self.next_bit_pos = y*self.w + x;
+        self.reserved(self.next_bit_pos) && (x != 0 || y != 0)
+    };
+
+    bit
+}
+
+// TODO: other sizes of qr code
+fn reserved(self: *Reader, i: i64) bool = {
+    y, x := i.div_mod(self.w);
+
+    // top locators
+    if y < 9 {
+        if x < 9 || x >= self.w - 8 {
+            return true;
+        };
+    };
+
+    // bottom locator
+    if y >= self.h - 8 {
+        if x <= 8 {
+            return true;
+        };
+    };
+
+    // timing stripes
+    if y == 6 || x == 6 {
+        return true;
+    }
+
+    // bottom right alignment
+    X, Y := (self.w - 4, self.h - 4);
+    if x < X && x >= X - 5 && y < Y && y >= Y - 5 {
+        return true;
+    };
+    
+    false
+}
+
+// TODO: remove me because only used once
 fn read_row_bits(self: *Reader, x: i64, y: i64, n: i64) i64 = {
     i := y*self.w+x;
     r := 0;
