@@ -1,4 +1,27 @@
 
+## (Dec 23) qr
+
+better plan is to start with the worked example from the jbirnick. 
+need to cope with downscaling. 
+the numbering of the bits in the bytes are confusing. msb first. 
+oh and in the image on wikipedia it depends which direction you're moving through the blocks (see the yellow arrows): https://en.wikipedia.org/wiki/File:QR_Ver3_Codeword_Ordering.svg
+
+## (Dec 19) qr
+
+i want to read qr codes so i can import the auth keys without trusting a random website. 
+decker has a thing to write qr codes which is convient for tests. 
+sad that big iso wont give you the real spec for free. 
+my hope is that i can start with ignoring the error correction part if i have a perfect image. 
+similarly, can start with only being able to read one size filling the whole image so don't have to use the finder squares yet.  
+
+- https://en.wikipedia.org/wiki/QR_code#Encoding
+- https://jbirnick.net/posts/qr-codes
+
+strange that wikipedia gives me the mask values in an image. 
+
+> woah they changed rapidtables (first result of "dec to bin" since forever). 
+> i guess its not as terrible anymore but i dont like change. 
+
 ## (Dec 18)
 
 query parameters are boring. 

@@ -1,0 +1,156 @@
+
+main :: fn() void = {
+    Viewer :: import("@/examples/gpu/viewer.fr");
+
+    //name := "target/qr_test.gif";  // TODO: autotest
+    name := "/Users/luke/Downloads/qr.png";
+    bytes := read_entire_file_or_crash(temp(), name);
+    pixels, w, h := Viewer'stbi_load(bytes).or(fn(err) => {
+        @panic("failed to load image (%): %", name, err);
+    });
+    w := w.intcast(); h := h.intcast();
+
+    in := u32.reinterpret_bytes(pixels);
+    
+    // TODO: use the big squares to find it instead of requiring it to fill the image
+    // TODO: handle non-axis aligned image
+    // TODO: handle inconsistant colours
+    i := 0;
+    while => in[i] == in[0] {
+        i += 1;
+    };
+    step := i/7;
+    @assert(w.mod(step) == 0 && h.mod(step) == 0, "step has remainder");
+    black, white := (in[0], in[i]);
+    @assert_ne(black, white);
+    for in { it |
+        @assert(it == black || it == white, "too many colours");
+    };
+    {
+        r := in.slice(w*2*step, w*3*step);
+        range(0, step) { i | @assert_eq(r[i], black, "A"); };
+        range(step, step*2) { i | @assert_eq(r[i], white, "B"); };
+        range(step*2, step*5) { i | @assert_eq(r[i], black, "C"); };
+        range(step*5, step*6) { i | @assert_eq(r[i], white, "D"); };
+        range(step*6, step*7) { i | @assert_eq(r[i], black, "E"); };
+    };
+    bits := temp().alloc_init(bool, (w/step)*(h/step), fn(i) => {
+        y, x := i.div_mod(w/step);
+        i := y*step*w+x*step;
+        in[i] == white
+    });
+    @if(Viewer.FEAT_PNG) Viewer'Stb'stbi_image_free(u8.raw_from_ptr(pixels.ptr));
+    w /= step; 
+    h /= step;
+
+    if true {
+        out := @ref u8.list(temp());
+        range(0, h) { y |
+            range(0, w) { x |
+                out.push_all(@if(bits[y*w+x], "@", "."));
+            };
+            out.push_all("\n");
+        };
+        out.push_all("\n");
+        print(out.items());
+    };
+    
+    self := @ref @as(Reader) (bits = bits, w = w);
+
+    format := self.read_row_bits(0, 8, 5);
+    // TODO: doesnt typecheck if inline the expression :compilerbug
+    it := mask_formulas[format.shift_right_logical(2)];
+    self.mask = it;
+
+    
+    if true {
+        out := @ref u8.list(temp());
+        range(0, h) { y |
+            range(0, w) { x |
+                out.push_all(@if(it(x, y) == 0, "@", "."));
+            };
+            out.push_all("\n");
+        };
+        print(out.items());
+    };
+
+    enc_len := 0;
+    range(0, 3) { I |
+        enc_len2 := 0;
+        range(0, 4) { i |
+            x, y := (self.w - 2, h - 1 - i - I*4);
+            n := self.read_row_bits(x, y, 2);
+            mask := int(self'mask(x, y) != 0).bit_or(int(self'mask(x+1, y) != 0).shift_left(1));
+            n = n.bit_xor(mask);
+            //n = n.bit_and(0b1).shift_left(1).bit_or(n.shift_right_logical(1));
+            //enc_len = enc_len.bit_or(n.shift_left(i*2));
+            enc_len2 = enc_len2.shift_left(2).bit_or(n);
+        };
+
+        enc_len = enc_len.bit_or(enc_len2.shift_left(I*8));
+    };
+
+    x := enc_len;
+    range(0, 3) { _ |
+        range(0, 8) { i |
+            print(@if(x.bit_and(1.shift_left(7-i)) == 0, "0", "1"));
+        };
+        x = x.shift_right_logical(8);
+        println("");
+    };
+    
+    @println("% % % % %", fmt_hex(enc_len),
+        enc_len.bit_and(0b1111), enc_len.shift_right_logical(4).bit_and(0xff), 
+        enc_len.shift_right_logical(12).bit_and(0b1111), enc_len.shift_right_logical(16).bit_and(0xff));
+}
+
+Reader :: @struct {
+    bits: []bool;
+    w: i64;
+    mask: MaskFn = (fn(_0,_1) = unreachable());
+};
+
+fn read_row_bits(self: *Reader, x: i64, y: i64, n: i64) i64 = {
+    i := y*self.w+x;
+    r := 0;
+    range(0, n) { j |
+        r = r.bit_or(self.bits[i+j].int().shift_left(j));
+    };
+    r
+}
+
+MaskFn :: @FnPtr(i: i64, j: i64) i64;
+mask_formulas :: @const_slice(@as(MaskFn) 
+    (fn(i, j) = j.mod(3)),
+    (fn(i, j) = (i+j).mod(3)),
+    (fn(i, j) = (i+j).mod(2)),
+    (fn(i, j) = i.mod(2)),
+    (fn(i, j) = ((i*j).mod(3) + i*j).mod(2)),
+    (fn(i, j) = ((i*j).mod(3)+i+j).mod(2)),
+    (fn(i, j) = (i/2 + j/3).mod(2)),
+    (fn(i, j) = (i*j).mod(2) + (i*j).mod(3)),
+);
+
+#use("@/lib/sys/fs.fr");
+
+/*
+main :: fn() void = {
+    root := Foreign'decker();
+    exe := import("@/tests/external/decker.fr")'lilt_exe(root);
+    src := @tfmt("qr_deck_path:\"%/examples/decks/qr.deck\"\n%", root, gen_qr_examples);
+    ok, out, err := exec_and_catch(exe, @slice("-e", src), temp());
+    @assert(ok, "% %", out.items(), err.items());
+}
+
+gen_qr_examples :: """
+qr:import[qr_deck_path].qr
+
+url:"https://lukegrahamlandry.ca"
+img:qr.generate[url nil].value
+write["target/qr_test.gif" img]
+""";
+
+// TODO: nightmare
+#use("@/graphics/lib.fr");
+driver :: fn(vtable: *ImportVTable) void = Easy'build_for_graphics(vtable, @source_file_name());
+*/

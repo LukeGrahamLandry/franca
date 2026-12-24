@@ -29,6 +29,7 @@ for none is way more memory efficient. should let you use that syntax for cool n
 
 TODO: since you're not allowed to change sgl.texturing_enabled for different vertices, just set it on texture()
 
+- examples/gpu/multiplexer.fr: dragging a window too fast makes it forget the mouse is down or something so it gets really janky
 - discovering you're baking an internal pointer too late really needs to be an error. 
 - alas theres still a terminal bounds check. i did it twice i a row but now i can't. open_hovered_link->slice somehow
 - run tests/compiler.fr on wasm. needs aot exec which is annoying to think about :(
